@@ -22,6 +22,7 @@ Problems in Quick Send itself, for example:
 - **Allow** adding a broader rule than the one it shows (say, allowing every command when it showed `python`)
 - text in an instruction, a folder name, a document or one of Claude's replies being run as a command, or making the app do something without a click
 - logs or settings being written where other people on the computer can read them
+- on Linux, another user on the computer being able to send commands to your running copy
 
 ## What doesn't
 

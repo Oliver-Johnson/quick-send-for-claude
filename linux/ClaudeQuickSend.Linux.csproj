@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Quick Send for Linux. Build it with build.sh, or:
+        dotnet publish -c Release -r linux-x64
+    The files in the folder above (Core.cs, Replies.cs, Maths.cs) are shared
+    with the Windows build; the rest of the app is in this folder.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>claude-quick-send</AssemblyName>
+    <RootNamespace>ClaudeQuickSend</RootNamespace>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <Version>1.0.0</Version>
+    <Product>Quick Send for Claude</Product>
+    <!-- The shared files are written for C# 5 and the Windows compiler. -->
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Core.cs" Link="Shared\Core.cs" />
+    <Compile Include="..\Replies.cs" Link="Shared\Replies.cs" />
+    <Compile Include="..\Maths.cs" Link="Shared\Maths.cs" />
+    <Compile Include="*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.2.1" />
+  </ItemGroup>
+
+</Project>

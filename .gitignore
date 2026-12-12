@@ -1,3 +1,8 @@
 # Build output (build.bat makes it)
 *.exe
 *.pdb
+
+# Linux build output (linux/build.sh and dotnet make them)
+linux/bin/
+linux/obj/
+linux/dist/

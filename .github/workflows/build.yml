@@ -1,0 +1,69 @@
+# Builds both versions on every push and pull request, so a change to the
+# shared code (Core.cs, Replies.cs, Maths.cs) can't break one of them unseen.
+# Pushing a tag such as v1.0.0 also publishes the Linux downloads as a release.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows (build.bat)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build with the C# compiler in Windows
+        shell: cmd
+        run: build.bat nopause
+
+  linux:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [x64, arm64]
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      AVALONIA_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Build
+        run: bash linux/build.sh ${{ matrix.arch }}
+      - name: Package
+        run: |
+          name=claude-quick-send-linux-${{ matrix.arch }}
+          mv linux/dist/linux-${{ matrix.arch }} "linux/dist/$name"
+          tar -czf "$name.tar.gz" -C linux/dist "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: claude-quick-send-linux-${{ matrix.arch }}
+          path: claude-quick-send-linux-${{ matrix.arch }}.tar.gz
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish the Linux downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" claude-quick-send-linux-*.tar.gz
+          --repo "$GITHUB_REPOSITORY" --title "Quick Send $GITHUB_REF_NAME" --generate-notes

@@ -48,6 +48,8 @@ body:
         - The Allow button or allowed tools
         - Finding or signing in to Claude Code
         - Building with build.bat
+        - Building or installing on Linux
+        - The keyboard shortcut or tray icon on Linux
         - Something else
     validations:
       required: true
@@ -55,9 +57,9 @@ body:
   - type: input
     id: windows
     attributes:
-      label: Windows version
-      description: Settings > System > About shows it.
-      placeholder: Windows 11 24H2
+      label: Operating system
+      description: On Windows, Settings > System > About shows the version. On Linux, give the distribution, the desktop and whether it's Wayland or X11 (`echo $XDG_SESSION_TYPE`).
+      placeholder: Windows 11 24H2, or Ubuntu 26.04, GNOME, Wayland
     validations:
       required: true
 
@@ -84,7 +86,7 @@ body:
     attributes:
       label: Log
       description: |
-        In the reply panel, click **Open log**, or use **Show last reply** in the tray menu first. If the box itself misbehaves, `%APPDATA%\ClaudeQuickSend\errors.log` records what went wrong. The "Errors" section is usually the useful part. Remove anything private.
+        In the reply panel, click **Open log**, or use **Show last reply** in the tray menu first. If the box itself misbehaves, `errors.log` records what went wrong: it's in `%APPDATA%\ClaudeQuickSend` on Windows and `~/.config/ClaudeQuickSend` on Linux. The "Errors" section is usually the useful part. Remove anything private.
       render: text
     validations:
       required: false

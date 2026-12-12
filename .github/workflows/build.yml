@@ -1,5 +1,7 @@
 # Builds both versions on every push and pull request, so a change to the
 # shared code (Core.cs, Replies.cs, Maths.cs) can't break one of them unseen.
+# Each Linux build is also started on a virtual X11 display, on a machine of
+# its own architecture, and checked by linux/smoke-test.sh.
 # Pushing a tag such as v1.0.0 also publishes the Linux downloads as a release.
 name: Build
 
@@ -25,10 +27,16 @@ jobs:
 
   linux:
     name: Linux ${{ matrix.arch }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     strategy:
+      fail-fast: false
       matrix:
-        arch: [x64, arm64]
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       DOTNET_NOLOGO: "1"
@@ -40,6 +48,11 @@ jobs:
           dotnet-version: "10.0.x"
       - name: Build
         run: bash linux/build.sh ${{ matrix.arch }}
+      - name: Smoke test on a virtual X11 display
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends xvfb xdotool x11-utils openbox dbus libsm6 libice6 libfontconfig1
+          bash linux/smoke-test.sh linux/dist/linux-${{ matrix.arch }}/claude-quick-send
       - name: Package
         run: |
           name=claude-quick-send-linux-${{ matrix.arch }}

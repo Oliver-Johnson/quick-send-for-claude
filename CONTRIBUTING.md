@@ -55,8 +55,9 @@ Linux (Avalonia, in `linux`):
 | `ReplyViews.cs` | The bubble, the panel and the Markdown they show |
 | `MathsView.cs` | Choosing a maths font and drawing the maths |
 | `build.sh`, `install.sh` | Building, and installing for one user |
+| `smoke-test.sh` | Starting a build on a virtual X11 display and checking the shortcut, the box, a run and exiting |
 
-The Linux files follow the Windows ones closely, so a change to how something looks or behaves usually needs making in both. A change to the shared files reaches both at once. GitHub builds both versions for every pull request.
+The Linux files follow the Windows ones closely, so a change to how something looks or behaves usually needs making in both. A change to the shared files reaches both at once. GitHub builds both versions for every pull request, and runs `smoke-test.sh` on the Linux builds.
 
 ## Code conventions
 

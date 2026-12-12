@@ -1,0 +1,56 @@
+name: Feature request
+description: Suggest something Quick Send could do, or do better
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. Starting from what you were trying to do helps most, even if you already have a solution in mind.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The task or situation where Quick Send falls short today.
+      placeholder: When Claude rewrites a figure caption, I can't tell which figure it was without opening the file...
+    validations:
+      required: true
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like it to do?
+      placeholder: Show the figure number next to the file name on each edit.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of the app?
+      options:
+        - The box (shortcut, folder picker, sending)
+        - The reply bubble
+        - The reply panel or before / after
+        - A new reply format
+        - Maths typesetting
+        - What Claude is allowed to do
+        - Something else
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Anything you've tried instead?
+      description: Workarounds, settings, or other tools you use for this.
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else
+      description: Sketches, screenshots or examples. Drag images in here.
+    validations:
+      required: false

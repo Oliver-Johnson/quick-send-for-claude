@@ -1,0 +1,98 @@
+name: Bug report
+description: Something in Quick Send doesn't work, or works wrongly
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this. The [If something goes wrong](https://github.com/Oliver-Johnson/quick-send-for-claude#if-something-goes-wrong) section of the README covers the common problems, so it's worth a look first.
+
+        **Logs can contain your instructions and parts of your documents.** Remove anything private before pasting one here.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: For maths that looks wrong, paste the LaTeX source too.
+      placeholder: I sent an instruction and the bubble said "The instruction didn't finish cleanly"...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the box in a folder with a .tex file
+        2. Send "..."
+        3. Click Before / after in the bubble
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of the app?
+      options:
+        - The box (shortcut, folder picker, sending)
+        - The reply bubble
+        - The reply panel or before / after
+        - Maths typesetting
+        - The Allow button or allowed tools
+        - Finding or signing in to Claude Code
+        - Building with build.bat
+        - Something else
+    validations:
+      required: true
+
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: Settings > System > About shows it.
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+
+  - type: input
+    id: claude-code
+    attributes:
+      label: Claude Code version and where it's installed
+      description: The `Claude:` line near the top of the log shows which copy was used.
+      placeholder: 2.1.341, the copy in the Claude desktop app
+    validations:
+      required: false
+
+  - type: input
+    id: app-version
+    attributes:
+      label: Which version of Quick Send?
+      description: The date you downloaded it, or the commit if you cloned it (`git log -1 --oneline`).
+      placeholder: Downloaded 12 December 2026
+    validations:
+      required: false
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        In the reply panel, click **Open log**, or use **Show last reply** in the tray menu first. If the box itself misbehaves, `%APPDATA%\ClaudeQuickSend\errors.log` records what went wrong. The "Errors" section is usually the useful part. Remove anything private.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots
+      description: Drag images in here if they help show the problem.
+    validations:
+      required: false

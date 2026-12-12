@@ -2,6 +2,12 @@
 
 A small floating box for sending instructions to Claude Code while you read. Press **Ctrl+Alt+Q**, type something like "tighten the second paragraph of the introduction", and press **Enter**. The box hides and you're back in your PDF. Claude Code then works in the background in the folder you picked, continuing that folder's most recent session (`claude -p --continue`).
 
+![The Quick Send box over a thesis chapter in a PDF viewer, with an instruction typed](docs/screenshots/box.png)
+
+When Claude finishes, a bubble gives the result in one line, and the panel behind it shows exactly what changed:
+
+![The bubble after Claude has finished, over the updated page](docs/screenshots/bubble.png)
+
 It was made for writing LaTeX documents: replies show exactly what changed, with the maths typeset, and Claude can run the LaTeX tools without asking. It works in any folder, though.
 
 This is an independent project. It isn't made by or affiliated with Anthropic; it runs your own copy of Claude Code.
@@ -65,11 +71,25 @@ Claude picks the format that suits each reply, and the bubble's buttons follow f
 
 Claude can also add one or two suggested next steps ("Do the same for the conclusion"); click one to send it.
 
+<p align="center"><img src="docs/screenshots/bubbles.png" width="460" alt="Three bubbles: a brief reply with Read more, a question with two options to click, and findings with a 3 findings button"></p>
+
 The panel (from the bubble, or **Reply** in the box) has the whole reply. Its **Before / after** tab shows every edit Claude made, file by file in reading order, with the section and line it's in now. Cut words are red and added words green. **Stacked** puts the old text above the new; **Track changes** shows one text with the cuts struck through. The panel remembers which you prefer. These edits are read from what Claude Code actually did, not from Claude's description, so they're exact even when Claude's summary is loose. If Claude edits the same passage twice, you see it once, from first version to last. In `.tex`, `.md` and `.txt` files the text is shown as paragraphs rather than as the source's wrapped lines, so a change to where a line breaks doesn't show up as an edit. Line breaks that matter stay, such as `\\`, `\item`, comments, tables and code. Maths in these files is typeset as well, and a changed formula is shown whole, old above new.
+
+<p align="center">
+<img src="docs/screenshots/before-after.png" width="49%" alt="The Before / after tab in Stacked view: the old paragraph above the new one, with cut words in red, added words in green, and the old and new equations typeset">
+<img src="docs/screenshots/track-changes.png" width="49%" alt="The same edits in Track changes view: one text with cuts struck through and additions highlighted">
+</p>
 
 Maths in a reply is typeset: `$...$` and `\(...\)` in the line of text, `$$...$$`, `\[...\]` and `equation` or `align` environments on lines of their own. Fractions, roots, sums and integrals with limits, matrices, cases and aligned equations all work, as do `\ce{...}` for chemistry (`\ce{2H2 + O2 -> 2H2O}`, `\ce{SO4^2-}`) and `\SI{1.13}{\angstrom}`-style units. LaTeX inside a code block is left as written, which is how Claude is asked to give you text to paste into your document. A command the app doesn't know is shown faintly as written, and **Copy** always gives the source.
 
+<p align="center">
+<img src="docs/screenshots/answer.png" width="49%" alt="An answer about an Arrhenius plot, with inline and display equations, chemistry and units typeset">
+<img src="docs/screenshots/findings.png" width="49%" alt="Proofreading findings, each with a level (error, warning or note) and a file and line">
+</p>
+
 If Claude tried something it isn't allowed to (say, running `python`), the panel says so and offers **Allow python**. That adds a rule such as `Bash(python:*)` to the allow-list (see below), and then offers to send "try again".
+
+<p align="center"><img src="docs/screenshots/allow.png" width="70%" alt="A reply saying Python isn't allowed yet, with an Allow python button"></p>
 
 The panel's buttons are **Copy** (the reply as text, Ctrl+C), **Open log** and **New message** (Ctrl+N), which closes the panel and opens the box in the same folder. Esc closes the panel and puts you back where you were.
 
@@ -114,6 +134,10 @@ The box is drawn with WPF as smoked glass with a bright rim and springy buttons.
 - **Anything else:** open the log. The "Errors" section usually says what happened.
 
 The bubble also appears when a run fails, with **Read more** opening the log.
+
+## Feedback and contributing
+
+Found a bug, or have an idea? [Open an issue](https://github.com/Oliver-Johnson/quick-send-for-claude/issues/new/choose) and pick **Bug report**, **Feature request** or **Question**. To change the code yourself, [CONTRIBUTING.md](CONTRIBUTING.md) covers building, where things are and the conventions.
 
 ## Licence
 

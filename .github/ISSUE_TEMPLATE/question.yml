@@ -1,0 +1,19 @@
+name: Question
+description: Ask how to do something with Quick Send
+labels: ["question"]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      placeholder: Can I use a different shortcut from Ctrl+Alt+Q?
+    validations:
+      required: true
+
+  - type: textarea
+    id: tried
+    attributes:
+      label: What have you tried?
+      description: Anything you've already looked at or attempted, so the answer can start from there.
+    validations:
+      required: false

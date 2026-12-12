@@ -1,0 +1,706 @@
+// ---------------------------------------------------------------------------
+// The parts of Quick Send that don't depend on the platform: paths, the
+// allow-list, remembered state, and running Claude Code for each instruction.
+// Shared by the Windows build (build.bat) and the Linux build (linux/), so it
+// stays C# 5 with nothing Windows- or Linux-specific. What does differ (how
+// to start Claude Code, what the log says when it's missing or signed out)
+// comes from each build's Platform class.
+// ---------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace ClaudeQuickSend
+{
+    internal static class Paths
+    {
+        // %APPDATA%\ClaudeQuickSend on Windows, ~/.config/ClaudeQuickSend on
+        // Linux. QUICK_SEND_DATA_DIR moves it, so a test copy of the app can
+        // run without touching your own settings and logs.
+        public static readonly string DataDir = DataDirectory();
+        public static readonly string LogDir = Path.Combine(DataDir, "logs");
+        public static readonly string StateFile = Path.Combine(DataDir, "state.txt");
+        public static readonly string ErrorLog = Path.Combine(DataDir, "errors.log");
+
+        private static string DataDirectory()
+        {
+            string chosen = Environment.GetEnvironmentVariable("QUICK_SEND_DATA_DIR");
+            if (!string.IsNullOrEmpty(chosen)) return chosen;
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ClaudeQuickSend");
+        }
+
+        public static string FolderName(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return "";
+            string name = Path.GetFileName(path.TrimEnd('\\', '/'));
+            return name.Length > 0 ? name : path;
+        }
+
+        public static string ParentPath(string path)
+        {
+            try
+            {
+                string parent = Path.GetDirectoryName(path.TrimEnd('\\', '/'));
+                return parent ?? "";
+            }
+            catch (Exception)
+            {
+                return "";
+            }
+        }
+
+        // The end of the parent path, which is the part that tells folders
+        // apart: "...\Thesis\Chapter 2" rather than "C:\Users\me\Documents\...".
+        public static string ShortParent(string path, int keep)
+        {
+            string parent = ParentPath(path);
+            string sep = Path.DirectorySeparatorChar.ToString();
+            string[] parts = parent.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length <= keep + 1) return parent;
+            return "\u2026" + sep + string.Join(sep, parts, parts.Length - keep, keep);
+        }
+
+        // Whether two paths name the same folder: letter case counts on Linux
+        // but not on Windows.
+        public static bool SameFolder(string a, string b)
+        {
+            if (a == null || b == null) return a == b;
+            StringComparison how = Path.DirectorySeparatorChar == '\\'
+                ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            return string.Equals(a.TrimEnd('\\', '/'), b.TrimEnd('\\', '/'), how);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Tools Claude may use without asking: Settings.AllowedTools, plus rules
+    // added with the reply panel's Allow button, kept one per line in
+    // allowed-tools.txt in Paths.DataDir (read on every run).
+    // -----------------------------------------------------------------------
+    internal static class Permissions
+    {
+        public static readonly string FilePath = Path.Combine(Paths.DataDir, "allowed-tools.txt");
+
+        // A rule that fits in the comma-separated --allowedTools argument: a
+        // tool name, optionally with a pattern in brackets, without spaces,
+        // commas or quotes.
+        private static readonly Regex RuleRx = new Regex(@"^[A-Za-z_][\w-]*(\([^\s,""'()]+\))?$");
+
+        private static readonly string Header = string.Join(Environment.NewLine, new[]
+        {
+            "# Extra tools Claude may use without asking, one rule per line. The reply",
+            "# panel's Allow button adds them here; delete a line to take one back.",
+            "# They're added to the built-in list (Settings.AllowedTools) on every run.",
+            "# Bash(python:*) lets Claude run any python command, so only allow what",
+            "# you're happy for it to run without asking.",
+            "", ""
+        });
+
+        public static string AllowedTools()
+        {
+            List<string> all = Builtin();
+            foreach (string rule in Added())
+            {
+                if (!all.Contains(rule)) all.Add(rule);
+            }
+            return string.Join(",", all.ToArray());
+        }
+
+        public static List<string> Added()
+        {
+            var rules = new List<string>();
+            try
+            {
+                if (!File.Exists(FilePath)) return rules;
+                foreach (string raw in File.ReadAllLines(FilePath, Encoding.UTF8))
+                {
+                    string line = raw.Trim();
+                    if (line.Length == 0 || line.StartsWith("#")) continue;
+                    if (RuleRx.IsMatch(line) && !rules.Contains(line)) rules.Add(line);
+                }
+            }
+            catch (Exception)
+            {
+            }
+            return rules;
+        }
+
+        private static List<string> Builtin()
+        {
+            var rules = new List<string>();
+            foreach (string part in Settings.AllowedTools.Split(','))
+            {
+                if (part.Trim().Length > 0) rules.Add(part.Trim());
+            }
+            return rules;
+        }
+
+        public static bool IsAllowed(string rule)
+        {
+            return Builtin().Contains(rule) || Added().Contains(rule);
+        }
+
+        public static void Add(IEnumerable<string> rules)
+        {
+            try
+            {
+                EnsureFile();
+                List<string> have = Added();
+                var sb = new StringBuilder();
+                foreach (string rule in rules)
+                {
+                    if (!RuleRx.IsMatch(rule) || have.Contains(rule) || Builtin().Contains(rule)) continue;
+                    sb.Append(rule).Append(Environment.NewLine);
+                    have.Add(rule);
+                }
+                if (sb.Length > 0) File.AppendAllText(FilePath, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch (Exception ex)
+            {
+                Program.Log(ex);
+            }
+        }
+
+        public static void EnsureFile()
+        {
+            Directory.CreateDirectory(Paths.DataDir);
+            if (!File.Exists(FilePath)) File.WriteAllText(FilePath, Header, new UTF8Encoding(false));
+        }
+
+        // The rules that would have let a refused call run.
+        public static List<string> RulesFor(string tool, Dictionary<string, object> input)
+        {
+            var rules = new List<string>();
+            if (tool == "Bash" || tool == "PowerShell")
+            {
+                foreach (string word in CommandWords(Json.Str(input, "command") ?? ""))
+                {
+                    Offer(rules, tool + "(" + word + ":*)");
+                }
+            }
+            else if (tool == "WebFetch")
+            {
+                Uri uri;
+                string url = Json.Str(input, "url");
+                if (url != null && Uri.TryCreate(url, UriKind.Absolute, out uri)) Offer(rules, "WebFetch(domain:" + uri.Host + ")");
+            }
+            else
+            {
+                Offer(rules, tool);
+            }
+            return rules;
+        }
+
+        // "cd and python" for Bash(cd:*) and Bash(python:*); "3 tools" if
+        // that would be long.
+        public static string Describe(List<string> rules)
+        {
+            var names = new List<string>();
+            foreach (string rule in rules)
+            {
+                Match m = Regex.Match(rule, @"^\w+\((?:domain:)?([^:)]+)(?::\*)?\)$");
+                names.Add(m.Success ? m.Groups[1].Value : rule);
+            }
+            string text = names.Count == 1 ? names[0]
+                        : string.Join(", ", names.GetRange(0, names.Count - 1).ToArray()) + " and " + names[names.Count - 1];
+            return text.Length <= 24 ? text : rules.Count + " tools";
+        }
+
+        private static void Offer(List<string> rules, string rule)
+        {
+            if (RuleRx.IsMatch(rule) && !rules.Contains(rule) && !IsAllowed(rule)) rules.Add(rule);
+        }
+
+        // The program each part of a command line runs:
+        // cd "a b" && python run.py 2>&1 | tee out.txt  gives cd, python, tee.
+        public static List<string> CommandWords(string command)
+        {
+            var words = new List<string>();
+            foreach (string part in SplitCommands(command))
+            {
+                string word = FirstWord(part);
+                if (word != null && !words.Contains(word)) words.Add(word);
+            }
+            return words;
+        }
+
+        private static List<string> SplitCommands(string command)
+        {
+            var parts = new List<string>();
+            var current = new StringBuilder();
+            char quote = '\0';
+            for (int i = 0; i < command.Length; i++)
+            {
+                char c = command[i];
+                if (quote != '\0')
+                {
+                    if (c == quote) quote = '\0';
+                    current.Append(c);
+                    continue;
+                }
+                if (c == '"' || c == '\'')
+                {
+                    quote = c;
+                    current.Append(c);
+                    continue;
+                }
+                bool redirect = c == '&' && ((i > 0 && command[i - 1] == '>') || (i + 1 < command.Length && command[i + 1] == '>'));
+                if (!redirect && (c == ';' || c == '\n' || c == '|' || c == '&'))
+                {
+                    parts.Add(current.ToString());
+                    current.Clear();
+                    continue;
+                }
+                current.Append(c);
+            }
+            parts.Add(current.ToString());
+            return parts;
+        }
+
+        // The command word, after any VAR=value settings. Null if there isn't
+        // one, or it can't be written as a rule (it has spaces or quotes).
+        private static string FirstWord(string part)
+        {
+            string p = part.Trim().TrimStart('(', '{').Trim();
+            while (p.Length > 0)
+            {
+                string token;
+                int end;
+                if (p[0] == '"' || p[0] == '\'')
+                {
+                    end = p.IndexOf(p[0], 1);
+                    if (end < 0) return null;
+                    token = p.Substring(1, end - 1);
+                    end++;
+                }
+                else
+                {
+                    end = 0;
+                    while (end < p.Length && !char.IsWhiteSpace(p[end])) end++;
+                    token = p.Substring(0, end);
+                }
+                if (Regex.IsMatch(token, @"^[A-Za-z_]\w*=")) // VAR=value before the command
+                {
+                    p = p.Substring(end).Trim();
+                    continue;
+                }
+                if (token.Length == 0 || token.IndexOfAny(new[] { ' ', '"', '\'', ',', '(', ')' }) >= 0) return null;
+                return token;
+            }
+            return null;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Remembered folders and where the box sits (state.txt in Paths.DataDir)
+    // -----------------------------------------------------------------------
+    internal sealed class AppState
+    {
+        public readonly List<string> Recent = new List<string>();
+
+        // Where the box sits on a display, as a fraction of the free space across
+        // and down: 1,1 is the bottom-right corner. The same spot is used on
+        // whichever display you're working on.
+        public double PlaceX = 1, PlaceY = 1;
+
+        // The reply panel shows edits as one text with tracked changes rather
+        // than the old text above the new.
+        public bool TrackChanges;
+
+        public string CurrentFolder
+        {
+            get { return Recent.Count > 0 ? Recent[0] : null; }
+        }
+
+        public static AppState Load()
+        {
+            var state = new AppState();
+            try
+            {
+                if (!File.Exists(Paths.StateFile)) return state;
+                foreach (string line in File.ReadAllLines(Paths.StateFile, Encoding.UTF8))
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = line.Substring(0, eq).Trim();
+                    string value = line.Substring(eq + 1).Trim();
+                    if (key == "folder")
+                    {
+                        if (value.Length > 0 && Directory.Exists(value) && IndexOf(state.Recent, value) < 0)
+                        {
+                            state.Recent.Add(value);
+                        }
+                    }
+                    else if (key == "place")
+                    {
+                        string[] parts = value.Split(',');
+                        double x, y;
+                        if (parts.Length == 2 &&
+                            double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out x) &&
+                            double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out y))
+                        {
+                            state.PlaceX = Clamp01(x);
+                            state.PlaceY = Clamp01(y);
+                        }
+                    }
+                    else if (key == "diffview")
+                    {
+                        state.TrackChanges = value == "tracked";
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+            return state;
+        }
+
+        public void Save()
+        {
+            try
+            {
+                Directory.CreateDirectory(Paths.DataDir);
+                var sb = new StringBuilder();
+                sb.AppendLine("place=" + PlaceX.ToString("0.####", CultureInfo.InvariantCulture) + "," +
+                              PlaceY.ToString("0.####", CultureInfo.InvariantCulture));
+                sb.AppendLine("diffview=" + (TrackChanges ? "tracked" : "stacked"));
+                foreach (string folder in Recent)
+                {
+                    sb.AppendLine("folder=" + folder);
+                }
+                File.WriteAllText(Paths.StateFile, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        public void UseFolder(string folder)
+        {
+            int i;
+            while ((i = IndexOf(Recent, folder)) >= 0)
+            {
+                Recent.RemoveAt(i);
+            }
+            Recent.Insert(0, folder);
+            while (Recent.Count > Settings.MaxRecentFolders)
+            {
+                Recent.RemoveAt(Recent.Count - 1);
+            }
+            Save();
+        }
+
+        public static double Clamp01(double v)
+        {
+            return v < 0 ? 0 : (v > 1 ? 1 : v);
+        }
+
+        private static int IndexOf(List<string> list, string folder)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (Paths.SameFolder(list[i], folder))
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // One instruction, and the code that runs Claude Code for it
+    // -----------------------------------------------------------------------
+    internal enum JobProblem
+    {
+        None,
+        NotFound,   // no Claude Code to run
+        SignIn      // Claude Code ran but isn't signed in
+    }
+
+    internal sealed class Job
+    {
+        public string Folder;
+        public string Text;
+        public bool Continue;
+        public bool FellBackToNewSession;
+        public string LogPath;
+        public string ClaudePath;
+        public int ExitCode;
+        public JobProblem Problem;
+        public Reply Reply;                // what Claude sent back, once it's finished
+        public volatile string Activity;   // what Claude is doing now, e.g. "Editing intro.tex"
+        public Action Progress;            // called on the worker thread when Activity changes
+        public string Mode;                // how the output was read, for the log
+    }
+
+    internal static class ClaudeRunner
+    {
+        public const int NotFoundCode = 9009; // what cmd.exe returns for an unknown command
+
+        // How much of the newer command line to use. An older Claude Code that
+        // doesn't know an option fails with "unknown option", and the run is
+        // tried again one step down.
+        private const int PlainText = 0;      // the reply as text
+        private const int Stream = 1;         // stream-json: progress and the exact edits
+        private const int WithPrompt = 2;     // ... and the reply-format instructions
+        private const int Everything = 3;     // ... used even in sessions that began without them
+
+        public static void Run(Job job)
+        {
+            DateTime started = DateTime.Now;
+            string output, errors;
+            int code;
+            ClaudeStream stream;
+            int level = Settings.AskForReplyFormat ? Everything : Stream;
+            bool useContinue = job.Continue;
+
+            while (true)
+            {
+                Execute(job, useContinue, level, out output, out errors, out code, out stream);
+                if (code != 0 && level > PlainText && (Has(errors, "unknown option") || Has(output, "unknown option")))
+                {
+                    level--;
+                    continue;
+                }
+                // Nothing to continue in this folder yet: start a session instead.
+                if (code != 0 && useContinue &&
+                    (Has(output, "No conversation found") || Has(errors, "No conversation found")))
+                {
+                    job.FellBackToNewSession = true;
+                    useContinue = false;
+                    continue;
+                }
+                break;
+            }
+            job.Mode = level == PlainText ? "plain text (this Claude Code is too old for stream-json)"
+                     : level == Stream ? (Settings.AskForReplyFormat
+                         ? "stream-json, without reply formats (this Claude Code doesn't support them)"
+                         : "stream-json, reply formats switched off")
+                     : "stream-json with reply formats";
+
+            job.ExitCode = code;
+            try
+            {
+                job.Reply = stream.Finish(output);
+            }
+            catch (Exception ex)
+            {
+                Program.Log(ex);
+                job.Reply = new Reply();
+                job.Reply.Text = output.Trim();
+                job.Reply.Headline = ResponseBlock.FirstSentence(output);
+            }
+            job.Reply.Folder = job.Folder;
+
+            if (code != 0)
+            {
+                if (code == NotFoundCode || Has(errors, "is not recognized as an internal or external command"))
+                {
+                    job.Problem = JobProblem.NotFound;
+                }
+                else if (LooksLikeSignInProblem(output) || LooksLikeSignInProblem(errors))
+                {
+                    job.Problem = JobProblem.SignIn;
+                }
+            }
+            WriteLog(job, started, output, errors);
+        }
+
+        private static bool LooksLikeSignInProblem(string text)
+        {
+            return Has(text, "Failed to authenticate") || Has(text, "auth login") ||
+                   Has(text, "Not logged in") || Has(text, "Invalid API key") ||
+                   Has(text, "OAuth token has expired");
+        }
+
+        private static void Execute(Job job, bool useContinue, int level,
+            out string output, out string errors, out int code, out ClaudeStream stream)
+        {
+            output = "";
+            errors = "";
+            code = NotFoundCode;
+            job.Activity = null;
+            stream = new ClaudeStream(job.Folder, delegate(string what)
+            {
+                job.Activity = what;
+                Action progress = job.Progress;
+                if (progress != null) progress();
+            });
+
+            string claude = ClaudeLocator.Find();
+            job.ClaudePath = claude;
+            if (claude == null)
+            {
+                errors = Platform.NotFoundMessage;
+                return;
+            }
+
+            string args = "-p " + (useContinue ? "--continue " : "") +
+                          "--permission-mode acceptEdits --allowedTools \"" + Permissions.AllowedTools() + "\"";
+            if (level >= Stream)
+            {
+                args += " --output-format stream-json --verbose";
+            }
+            if (level >= WithPrompt)
+            {
+                string prompt = ReplyFormats.WritePromptFile();
+                if (prompt != null)
+                {
+                    args += " --append-system-prompt-file \"" + prompt + "\"";
+                    // Claude Code normally keeps a session's first system prompt
+                    // for good; this makes a session that began before the
+                    // reply formats (or before they last changed) use them too.
+                    if (level >= Everything) args += " --system-prompt-snapshot off";
+                }
+            }
+            if (Settings.ExtraArgs.Length > 0)
+            {
+                args += " " + Settings.ExtraArgs;
+            }
+
+            ProcessStartInfo psi = Platform.ClaudeStartInfo(claude, args);
+            psi.WorkingDirectory = job.Folder;
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardInput = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            psi.StandardOutputEncoding = Encoding.UTF8;
+            psi.StandardErrorEncoding = Encoding.UTF8;
+
+            var err = new StringBuilder();
+            code = -1;
+            try
+            {
+                using (var p = new Process())
+                {
+                    p.StartInfo = psi;
+                    p.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                    {
+                        if (e.Data != null)
+                        {
+                            lock (err) err.AppendLine(e.Data);
+                        }
+                    };
+                    p.Start();
+                    p.BeginErrorReadLine();
+
+                    // Write the instruction as UTF-8 bytes, whatever the console code page is.
+                    try
+                    {
+                        byte[] bytes = new UTF8Encoding(false).GetBytes(job.Text);
+                        Stream stdin = p.StandardInput.BaseStream;
+                        stdin.Write(bytes, 0, bytes.Length);
+                        stdin.Flush();
+                        p.StandardInput.Close();
+                    }
+                    catch (IOException)
+                    {
+                        // The process exited before reading its input; its output says why.
+                    }
+
+                    // Read as it arrives, so the box can say what Claude is doing.
+                    var text = new StringBuilder();
+                    string line;
+                    while ((line = p.StandardOutput.ReadLine()) != null)
+                    {
+                        text.AppendLine(line);
+                        if (level >= Stream) stream.Feed(line);
+                    }
+                    output = text.ToString();
+                    p.WaitForExit();
+                    code = p.ExitCode;
+                }
+            }
+            catch (Exception ex)
+            {
+                lock (err) err.AppendLine("Couldn't run Claude Code: " + ex.Message);
+            }
+            lock (err) errors = err.ToString();
+        }
+
+        private static void WriteLog(Job job, DateTime started, string output, string errors)
+        {
+            try
+            {
+                Directory.CreateDirectory(Paths.LogDir);
+                string stem = Path.Combine(Paths.LogDir, started.ToString("yyyy-MM-dd_HH-mm-ss"));
+                string path = stem + ".log";
+                for (int n = 2; File.Exists(path); n++)
+                {
+                    path = stem + "_" + n + ".log";
+                }
+                job.LogPath = path;
+                Reply reply = job.Reply ?? new Reply();
+                reply.LogPath = path;
+
+                string session = !job.Continue ? "new session"
+                    : job.FellBackToNewSession ? "new session (nothing to continue in this folder yet)"
+                    : "continued (--continue)";
+                if (!string.IsNullOrEmpty(reply.SessionId)) session += ", " + reply.SessionId;
+
+                var sb = new StringBuilder();
+                sb.AppendLine("Folder:   " + job.Folder);
+                sb.AppendLine("Claude:   " + (job.ClaudePath ?? "(not found)"));
+                sb.AppendLine("Started:  " + started.ToString("yyyy-MM-dd HH:mm:ss"));
+                sb.AppendLine("Finished: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+                sb.AppendLine("Session:  " + session);
+                sb.AppendLine("Output:   " + (job.Mode ?? ""));
+                if (reply.Turns > 0 && reply.CostUsd >= 0)
+                {
+                    sb.AppendLine("Usage:    " + reply.Turns + (reply.Turns == 1 ? " turn" : " turns") + ", about $" +
+                                  reply.CostUsd.ToString("0.000", CultureInfo.InvariantCulture) +
+                                  " at API prices");
+                }
+                sb.AppendLine("Exit code: " + job.ExitCode + (job.ExitCode == 0 ? " (ok)" : ""));
+                sb.AppendLine();
+                sb.AppendLine("--- You ---");
+                sb.AppendLine(job.Text);
+                sb.AppendLine();
+                sb.AppendLine("--- Claude ---");
+                string said = reply.Text.Trim();
+                sb.AppendLine(said.Length > 0 ? said : reply.Structured ? "(Everything Claude said is in the reply below.)" : "(no reply)");
+                sb.AppendLine();
+                sb.AppendLine("--- Reply as shown ---");
+                sb.AppendLine(ReplyText.Render(reply));
+                if (reply.StreamRead && !reply.GotResult && output.Trim().Length > 0)
+                {
+                    // The run stopped part-way: keep the end of what it wrote.
+                    string tail = output.TrimEnd();
+                    if (tail.Length > 6000) tail = "..." + tail.Substring(tail.Length - 6000);
+                    sb.AppendLine();
+                    sb.AppendLine("--- End of Claude Code's output ---");
+                    sb.AppendLine(tail);
+                }
+                if (errors.Trim().Length > 0)
+                {
+                    sb.AppendLine();
+                    sb.AppendLine("--- Errors ---");
+                    sb.AppendLine(errors.TrimEnd());
+                }
+                string[] help = job.Problem == JobProblem.NotFound ? Platform.NotFoundHelp()
+                              : job.Problem == JobProblem.SignIn ? Platform.SignInHelp(job.ClaudePath)
+                              : new string[0];
+                if (help.Length > 0)
+                {
+                    sb.AppendLine();
+                    foreach (string line in help) sb.AppendLine(line);
+                }
+                File.WriteAllText(path, sb.ToString(), new UTF8Encoding(true));
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private static bool Has(string text, string what)
+        {
+            return text != null && text.IndexOf(what, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+    }
+}

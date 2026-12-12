@@ -1,12 +1,16 @@
 // ---------------------------------------------------------------------------
 // LaTeX maths in Claude's replies ($...$, \(...\), $$...$$, \[...\] and
-// equation environments), typeset with Cambria Math, which Windows includes.
+// equation environments): reading the TeX and laying it out.
 //
 // A small TeX-style layout: superscripts and subscripts, fractions, roots,
 // accents, stretchy brackets, big operators with limits, matrices, cases and
 // aligned equations, plus \ce{...} for chemistry (like mhchem) and \SI{..}{..},
 // \si{..}, \num{..} for units (like siunitx). A command it doesn't know is
 // shown as written; a formula it can't read at all falls back to its source.
+//
+// Shared by the Windows and Linux builds, so nothing here draws anything.
+// Each build supplies Fonts.Measure (glyph sizes from its maths font) and
+// the drawing: MathsWpf.cs on Windows, linux/MathsView.cs on Linux.
 // ---------------------------------------------------------------------------
 
 using System;
@@ -14,114 +18,14 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Media;
 
 namespace ClaudeQuickSend
 {
-    internal static class TexMath
-    {
-        // Cambria Math's letters are a little smaller than Segoe UI's.
-        private const double Scale = 1.07;
-
-        // An element showing the formula, sitting on the text's baseline, or
-        // null if it couldn't be typeset.
-        public static FrameworkElement Inline(string tex, double textSize, Brush brush)
-        {
-            return Build(tex, textSize, brush, false);
-        }
-
-        public static FrameworkElement Display(string tex, double textSize, Brush brush)
-        {
-            return Build(tex, textSize, brush, true);
-        }
-
-        public static MathView Build(string tex, double textSize, Brush brush, bool display)
-        {
-            if (string.IsNullOrEmpty(tex) || tex.Trim().Length == 0) return null;
-            try
-            {
-                MNode node = new TexParser(tex).ParseFormula();
-                var layout = new MathLayout(textSize * Scale);
-                MBox box = layout.Layout(node, display ? MathLayout.D : MathLayout.T);
-                if (box.W <= 0) return null;
-                return new MathView(box, brush);
-            }
-            catch (Exception ex)
-            {
-                Program.Log(new Exception("Couldn't typeset: " + tex, ex));
-                return null;
-            }
-        }
-    }
-
-    // Draws a laid-out formula.
-    internal sealed class MathView : FrameworkElement
-    {
-        private readonly MBox box;
-        private readonly Brush brush;
-        private Brush back, strike;
-        private double pad, above, below, strikeAt, strikeWidth;
-
-        public MathView(MBox box, Brush brush)
-        {
-            this.box = box;
-            this.brush = brush;
-            // Where the formula's baseline is, so it lines up with the text.
-            TextBlock.SetBaselineOffset(this, box.A);
-        }
-
-        // Ink above and below the baseline.
-        public double Ascent
-        {
-            get { return box.A; }
-        }
-
-        public double Descent
-        {
-            get { return box.D; }
-        }
-
-        // Picks the formula out like the words around it in a diff: a
-        // coloured band behind it, from 'above' the baseline to 'below' it
-        // (or the formula's own height if that's more), and for cut text a
-        // line through it.
-        public void Mark(Brush background, Brush strikeBrush, double above, double below, double textSize)
-        {
-            back = background;
-            strike = strikeBrush;
-            pad = background != null ? 1.5 : 0;
-            this.above = Math.Max(above, box.A);
-            this.below = Math.Max(below, box.D);
-            strikeAt = 0.3 * textSize;
-            strikeWidth = Math.Max(1, 0.07 * textSize);
-            InvalidateMeasure();
-            InvalidateVisual();
-        }
-
-        protected override Size MeasureOverride(Size availableSize)
-        {
-            return new Size(Math.Max(0, box.W) + 2 * pad, Math.Max(0, box.A + box.D));
-        }
-
-        protected override void OnRender(DrawingContext dc)
-        {
-            double ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-            double w = Math.Max(0, box.W) + 2 * pad;
-            if (back != null) dc.DrawRectangle(back, null, new Rect(0, box.A - above, w, above + below));
-            if (pad > 0) dc.PushTransform(new TranslateTransform(pad, 0));
-            foreach (MOp op in box.Ops) op.Draw(dc, box.A, brush, ppd);
-            if (pad > 0) dc.Pop();
-            if (strike != null) dc.DrawRectangle(strike, null, new Rect(0, box.A - strikeAt - strikeWidth / 2, w, strikeWidth));
-        }
-    }
-
     // -----------------------------------------------------------------------
     // Maths as it appears in a LaTeX or Markdown file: what a diff keeps in
     // one piece and the changes view typesets.
     // -----------------------------------------------------------------------
-    internal static class TexSpans
+    internal static partial class TexSpans
     {
         public const string Pattern =
             // Display maths: an equation environment (kept whole, since the
@@ -148,15 +52,6 @@ namespace ClaudeQuickSend
             return !m.Groups["esc"].Success;
         }
 
-        // The formula in a match, typeset; null if it couldn't be.
-        public static MathView Typeset(Match m, double textSize, Brush brush)
-        {
-            if (m.Groups["display"].Success) return TexMath.Build(m.Groups["display"].Value, textSize, brush, true);
-            if (m.Groups["inline"].Success) return TexMath.Build(m.Groups["inline"].Value, textSize, brush, false);
-            if (m.Groups["bare"].Success) return TexMath.Build(m.Groups["bare"].Value, textSize, brush, false);
-            return null;
-        }
-
         // Moves a cut that falls inside a formula to its start (or its end),
         // so a shortened text never shows half a formula.
         public static int OutsideMaths(string text, int cut, bool toStart)
@@ -171,7 +66,7 @@ namespace ClaudeQuickSend
     }
 
     // -----------------------------------------------------------------------
-    // Fonts and glyph measurements
+    // Glyph measurements (Fonts.Measure is in each build's drawing code)
     // -----------------------------------------------------------------------
     internal enum MFont
     {
@@ -185,63 +80,15 @@ namespace ClaudeQuickSend
         public double Left, Right;
     }
 
-    internal static class Fonts
+    // A point in a formula's layout, in the same units as Metrics.
+    internal struct MPoint
     {
-        private static readonly Typeface MathFace = new Typeface(new FontFamily("Cambria Math"),
-            FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
-        private static readonly FontFamily TextFamily = new FontFamily("Cambria");
-        private static readonly Typeface TextFace = new Typeface(TextFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
-        private static readonly Typeface BoldFace = new Typeface(TextFamily, FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
-        private static readonly Typeface ItalicFace = new Typeface(TextFamily, FontStyles.Italic, FontWeights.Normal, FontStretches.Normal);
-        private static readonly Dictionary<string, Metrics> cache = new Dictionary<string, Metrics>();
+        public double X, Y;
 
-        public static FormattedText Format(string text, double size, MFont font, Brush brush, double ppd)
+        public MPoint(double x, double y)
         {
-            return new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Face(font),
-                size, brush, null, TextFormattingMode.Ideal, ppd);
-        }
-
-        public static Metrics Measure(string text, double size, MFont font)
-        {
-            string key = text + "\u0001" + size.ToString("R", CultureInfo.InvariantCulture) + "\u0001" + (int)font;
-            Metrics m;
-            lock (cache)
-            {
-                if (cache.TryGetValue(key, out m)) return m;
-            }
-            FormattedText ft = Format(text, size, font, Brushes.Black, 1.0);
-            m.Advance = ft.WidthIncludingTrailingWhitespace;
-            Rect ink = ft.BuildGeometry(new Point(0, 0)).Bounds;
-            if (ink.IsEmpty)
-            {
-                m.Up = m.Down = 0;
-                m.Left = 0;
-                m.Right = m.Advance;
-            }
-            else
-            {
-                m.Up = ft.Baseline - ink.Top;
-                m.Down = ink.Bottom - ft.Baseline;
-                m.Left = ink.Left;
-                m.Right = ink.Right;
-            }
-            lock (cache)
-            {
-                if (cache.Count > 4000) cache.Clear();
-                cache[key] = m;
-            }
-            return m;
-        }
-
-        private static Typeface Face(MFont font)
-        {
-            switch (font)
-            {
-                case MFont.Text: return TextFace;
-                case MFont.TextBold: return BoldFace;
-                case MFont.TextItalic: return ItalicFace;
-                default: return MathFace;
-            }
+            X = x;
+            Y = y;
         }
     }
 
@@ -249,7 +96,7 @@ namespace ClaudeQuickSend
     // What gets drawn: glyphs, rules and strokes, placed relative to a box's
     // left edge and baseline (Y measured upwards).
     // -----------------------------------------------------------------------
-    internal abstract class MOp
+    internal abstract partial class MOp
     {
         public double X, Y;
 
@@ -262,45 +109,18 @@ namespace ClaudeQuickSend
         }
 
         protected abstract MOp Copy();
-
-        public abstract void Draw(DrawingContext dc, double baseline, Brush brush, double ppd);
     }
 
-    internal sealed class TextOp : MOp
+    internal sealed partial class TextOp : MOp
     {
         public string Text;
         public double Size;
         public MFont Font;
         public double SX = 1, SY = 1;   // stretched brackets and accents
         public bool Faint;               // a command shown as written
-        private FormattedText formatted;
-        private double formattedPpd;
-
-        protected override MOp Copy()
-        {
-            var o = (TextOp)MemberwiseClone();
-            o.formatted = null;
-            return o;
-        }
-
-        public override void Draw(DrawingContext dc, double baseline, Brush brush, double ppd)
-        {
-            if (formatted == null || formattedPpd != ppd)
-            {
-                formatted = Fonts.Format(Text, Size, Font, brush, ppd);
-                formattedPpd = ppd;
-            }
-            double y = baseline - Y;
-            bool scaled = SX != 1 || SY != 1;
-            if (scaled) dc.PushTransform(new ScaleTransform(SX, SY, X, y));
-            if (Faint) dc.PushOpacity(0.6);
-            dc.DrawText(formatted, new Point(X, y - formatted.Baseline));
-            if (Faint) dc.Pop();
-            if (scaled) dc.Pop();
-        }
     }
 
-    internal sealed class RuleOp : MOp
+    internal sealed partial class RuleOp : MOp
     {
         public double W, H;   // Y is the rule's bottom edge
 
@@ -308,42 +128,16 @@ namespace ClaudeQuickSend
         {
             return (RuleOp)MemberwiseClone();
         }
-
-        public override void Draw(DrawingContext dc, double baseline, Brush brush, double ppd)
-        {
-            if (W <= 0 || H <= 0) return;
-            dc.DrawRectangle(brush, null, new Rect(X, baseline - Y - H, W, H));
-        }
     }
 
-    internal sealed class LineOp : MOp
+    internal sealed partial class LineOp : MOp
     {
-        public Point[] Points;   // relative to (X, Y), y upwards
+        public MPoint[] Points;   // relative to (X, Y), y upwards
         public double Thickness;
 
         protected override MOp Copy()
         {
             return (LineOp)MemberwiseClone();
-        }
-
-        public override void Draw(DrawingContext dc, double baseline, Brush brush, double ppd)
-        {
-            if (Points == null || Points.Length < 2) return;
-            var geometry = new StreamGeometry();
-            using (StreamGeometryContext g = geometry.Open())
-            {
-                g.BeginFigure(new Point(X + Points[0].X, baseline - Y - Points[0].Y), false, false);
-                for (int k = 1; k < Points.Length; k++)
-                {
-                    g.LineTo(new Point(X + Points[k].X, baseline - Y - Points[k].Y), true, true);
-                }
-            }
-            geometry.Freeze();
-            var pen = new Pen(brush, Thickness);
-            pen.LineJoin = PenLineJoin.Round;
-            pen.StartLineCap = PenLineCap.Round;
-            pen.EndLineCap = PenLineCap.Round;
-            dc.DrawGeometry(null, pen, geometry);
         }
     }
 
@@ -2627,7 +2421,7 @@ namespace ClaudeQuickSend
             rise.Thickness = t;
             rise.Points = new[]
             {
-                new Point(x0 + 0.45 * rw, -bottom), new Point(x0 + rw, top), new Point(x0 + rw + body.W + 0.12 * size, top)
+                new MPoint(x0 + 0.45 * rw, -bottom), new MPoint(x0 + rw, top), new MPoint(x0 + rw + body.W + 0.12 * size, top)
             };
             box.Ops.Add(rise);
             box.Add(body, x0 + rw + 0.06 * size, 0);
@@ -2647,7 +2441,7 @@ namespace ClaudeQuickSend
         {
             var l = new LineOp();
             l.Thickness = thickness;
-            l.Points = new[] { new Point(x1, y1), new Point(x2, y2) };
+            l.Points = new[] { new MPoint(x1, y1), new MPoint(x2, y2) };
             return l;
         }
 
@@ -2674,9 +2468,9 @@ namespace ClaudeQuickSend
                 double y0 = a.Under ? -(body.D + 0.12 * size) : body.A + 0.12 * size;
                 brace.Points = new[]
                 {
-                    new Point(0, y0), new Point(hb * 0.45, y0 + sign * hb * 0.45), new Point(w / 2 - hb * 0.45, y0 + sign * hb * 0.45),
-                    new Point(w / 2, y0 + sign * hb), new Point(w / 2 + hb * 0.45, y0 + sign * hb * 0.45),
-                    new Point(w - hb * 0.45, y0 + sign * hb * 0.45), new Point(w, y0)
+                    new MPoint(0, y0), new MPoint(hb * 0.45, y0 + sign * hb * 0.45), new MPoint(w / 2 - hb * 0.45, y0 + sign * hb * 0.45),
+                    new MPoint(w / 2, y0 + sign * hb), new MPoint(w / 2 + hb * 0.45, y0 + sign * hb * 0.45),
+                    new MPoint(w - hb * 0.45, y0 + sign * hb * 0.45), new MPoint(w, y0)
                 };
                 box.Ops.Add(brace);
                 if (a.Under) box.D = -(y0 - hb) + t;

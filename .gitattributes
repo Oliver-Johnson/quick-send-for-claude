@@ -1,0 +1,8 @@
+# Text files are stored with LF and checked out to suit the machine.
+* text=auto
+
+# Windows-only files always get CRLF, including in GitHub's ZIP download:
+# cmd.exe misreads a batch file's ^ line continuations with LF endings.
+*.bat text eol=crlf
+*.cs text eol=crlf
+*.manifest text eol=crlf

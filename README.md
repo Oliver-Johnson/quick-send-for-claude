@@ -1,0 +1,120 @@
+# Quick Send for Claude
+
+A small floating box for sending instructions to Claude Code while you read. Press **Ctrl+Alt+Q**, type something like "tighten the second paragraph of the introduction", and press **Enter**. The box hides and you're back in your PDF. Claude Code then works in the background in the folder you picked, continuing that folder's most recent session (`claude -p --continue`).
+
+It was made for writing LaTeX documents: replies show exactly what changed, with the maths typeset, and Claude can run the LaTeX tools without asking. It works in any folder, though.
+
+This is an independent project. It isn't made by or affiliated with Anthropic; it runs your own copy of Claude Code.
+
+## What you need
+
+- Windows 10 or 11. The .NET Framework 4.8 it uses is part of Windows.
+- Claude Code, signed in to your Claude account. Either install it on its own, or use the copy that comes with the Claude desktop app. Runs count toward your normal plan usage.
+
+## Build
+
+1. Download this repository: **Code → Download ZIP** on GitHub, then extract it to a folder such as `C:\Tools\QuickSend`. Or clone it with git.
+2. Double-click `build.bat`. It uses the C# compiler built into Windows, so there's nothing to install. If Windows warns that the file came from the internet, choose **Run** (or, before extracting, right-click the ZIP, choose **Properties** and tick **Unblock**).
+3. Double-click the `ClaudeQuickSend.exe` it makes. An orange icon appears in the system tray (it may be under the ^ arrow).
+
+**Before the first use**, Claude Code needs to be signed in for use outside the desktop app.
+
+The app finds Claude Code by itself. It looks on PATH first, then in the usual install folders, then uses the copy that comes with the Claude desktop app. If the first run says Claude Code needs signing in, the log shows the exact command. For the desktop app's copy it looks like this, run in PowerShell:
+
+```powershell
+& "C:\Users\<you>\AppData\Local\Claude-Data\<app id>\claude-code\<version>\<build>\claude.exe" auth login
+```
+
+If you install Claude Code separately, `claude auth login` does the same job, and the app will use that install instead.
+
+## Using it
+
+| | |
+|---|---|
+| **Ctrl+Alt+Q** | Show or hide the box (or left-click the tray icon) |
+| **Folder chip** (top) | Pick the folder Claude works in. Recent folders are listed, plus "Choose another folder…" |
+| **Enter** | Send |
+| **Shift+Enter** | New line |
+| **Esc** | Hide |
+| **New session** | Switch on to send this one without `--continue`, so Claude starts fresh. Switches itself off after sending |
+| **Reply** | Show Claude's last reply in full (also **Show last reply** in the tray menu) |
+
+- The box opens on the display you're working on: the one with the window you were in, or the one with the mouse if you were on the desktop or taskbar.
+- To move the box, drag it by any empty area. It remembers the spot (say, bottom-right) and uses the same spot on whichever display it opens on.
+- While Claude works, the status line says what it's doing ("Thesis: editing intro.tex…").
+- Instructions sent while one is still running wait in a queue and run in order.
+- If a folder has no Claude Code session yet, the first instruction starts one automatically.
+- `--continue` picks up the most recent session in that folder, including one you started yourself in a terminal there. Don't send from the box while you're also chatting to that same session in a terminal.
+
+To start the app automatically, right-click the tray icon and tick **Start with Windows**.
+
+## Claude's replies
+
+When Claude finishes, a bubble appears at the box's spot (next to the box if it's open). It shows a one-line headline and doesn't take the keyboard from what you're reading. It fades after about 14 seconds, or stays while the mouse is over it.
+
+Claude picks the format that suits each reply, and the bubble's buttons follow from it:
+
+| Format | When Claude uses it | In the bubble |
+|---|---|---|
+| **Brief** | A small change or a quick confirmation | The headline, and **Read more**, which opens the log |
+| **Before / after** | It reworded a few passages | **Before / after** opens the panel at the edits |
+| **Changelog** | Many edits, or edits across sections or files | **Changelog**: changes grouped under Added, Changed, Fixed and Removed, with each file's words added and cut |
+| **Answer** | You asked a question and nothing needed changing | **Read answer** |
+| **Findings** | It checked something (proofreading, a failed compile) and has a list of points | **3 findings**: each with a place and a level (error, warning, note) |
+| **Question** | Your instruction was ambiguous, so it asks before editing | Its options as buttons: click one to send it. **Reply…** opens the box to answer in your own words |
+
+Claude can also add one or two suggested next steps ("Do the same for the conclusion"); click one to send it.
+
+The panel (from the bubble, or **Reply** in the box) has the whole reply. Its **Before / after** tab shows every edit Claude made, file by file in reading order, with the section and line it's in now. Cut words are red and added words green. **Stacked** puts the old text above the new; **Track changes** shows one text with the cuts struck through. The panel remembers which you prefer. These edits are read from what Claude Code actually did, not from Claude's description, so they're exact even when Claude's summary is loose. If Claude edits the same passage twice, you see it once, from first version to last. In `.tex`, `.md` and `.txt` files the text is shown as paragraphs rather than as the source's wrapped lines, so a change to where a line breaks doesn't show up as an edit. Line breaks that matter stay, such as `\\`, `\item`, comments, tables and code. Maths in these files is typeset as well, and a changed formula is shown whole, old above new.
+
+Maths in a reply is typeset: `$...$` and `\(...\)` in the line of text, `$$...$$`, `\[...\]` and `equation` or `align` environments on lines of their own. Fractions, roots, sums and integrals with limits, matrices, cases and aligned equations all work, as do `\ce{...}` for chemistry (`\ce{2H2 + O2 -> 2H2O}`, `\ce{SO4^2-}`) and `\SI{1.13}{\angstrom}`-style units. LaTeX inside a code block is left as written, which is how Claude is asked to give you text to paste into your document. A command the app doesn't know is shown faintly as written, and **Copy** always gives the source.
+
+If Claude tried something it isn't allowed to (say, running `python`), the panel says so and offers **Allow python**. That adds a rule such as `Bash(python:*)` to the allow-list (see below), and then offers to send "try again".
+
+The panel's buttons are **Copy** (the reply as text, Ctrl+C), **Open log** and **New message** (Ctrl+N), which closes the panel and opens the box in the same folder. Esc closes the panel and puts you back where you were.
+
+How Claude is told about the formats: the app adds instructions to Claude Code's system prompt (`--append-system-prompt-file`). They're in `ReplyFormats.Prompt` in `Replies.cs`, and each run writes them to `%APPDATA%\ClaudeQuickSend\reply-formats.md`. If an older Claude Code doesn't support this, the app drops back to the plain reply.
+
+## What Claude is allowed to do
+
+File edits are accepted without asking (`--permission-mode acceptEdits`). On top of that, Claude can read and search files and run the LaTeX tools: latexmk, pdflatex, xelatex, lualatex, bibtex and biber. Anything else is refused. The reply panel then has an **Allow** button, which adds a rule to `%APPDATA%\ClaudeQuickSend\allowed-tools.txt`; the app reads it on every run, so there's nothing to rebuild. **Allowed tools…** in the tray menu opens that file, and deleting a line takes a rule back. `Bash(python:*)` lets Claude run any command starting with `python`, so allow only what you're happy for it to run without asking. Since nothing asks before editing, it's worth keeping each document folder in git so you can undo a change you don't like.
+
+## Live PDF preview
+
+In the document folder, run:
+
+```
+latexmk -pvc -pdf main.tex
+```
+
+Open the PDF in SumatraPDF, which reloads the file when it changes. Each edit then appears in the document you're reading.
+
+## Tweaks
+
+The `Settings` section at the top of `ClaudeQuickSend.cs` controls:
+- the shortcut
+- where Claude Code is (`ClaudePath`, empty means find it automatically)
+- the allowed tools (rules added with the Allow button go in `allowed-tools.txt` instead)
+- extra arguments (for example `--model sonnet`)
+- whether the box hides after sending
+- whether the bubble appears on success (`NotifyWhenDone`), and how long it stays (`BubbleSeconds`)
+- whether Claude is asked to choose a reply format (`AskForReplyFormat`). With it off, the bubble shows the first sentence of Claude's reply, and the before/after still works
+
+To change how Claude is told to reply, edit `ReplyFormats.Prompt` in `Replies.cs`. Rebuild after changing anything.
+
+Logs and remembered folders are kept in `%APPDATA%\ClaudeQuickSend`. If the box itself ever misbehaves, `errors.log` in the same folder records what went wrong.
+
+The box is drawn with WPF as smoked glass with a bright rim and springy buttons. It's all built in code (no XAML), so `build.bat` still needs nothing installed.
+
+## If something goes wrong
+
+- **"Claude Code not found":** there's no Claude Code on PATH, in the usual install folders or in the desktop app. Set `ClaudePath` to the full path of `claude.exe` and rebuild. The log's `Claude:` line shows which copy each run used.
+- **"Sign in to Claude Code":** run the `auth login` command shown in the log, then send again.
+- **"Shortcut unavailable":** another app already uses Ctrl+Alt+Q. (Ctrl+Alt+Space is taken by the Claude desktop app.) Change `HotkeyKey`/`HotkeyModifiers` and `HotkeyLabel` in Settings, then rebuild.
+- **Anything else:** open the log. The "Errors" section usually says what happened.
+
+The bubble also appears when a run fails, with **Read more** opening the log.
+
+## Licence
+
+MIT: see [LICENSE](LICENSE). You're free to use, change and share it.

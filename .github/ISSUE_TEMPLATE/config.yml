@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Report a security problem
+    url: https://github.com/Oliver-Johnson/quick-send-for-claude/security/advisories/new
+    about: Report it privately here rather than in a public issue. See SECURITY.md for what counts.
   - name: Problem with Claude Code itself
     url: https://github.com/anthropics/claude-code/issues
     about: If it also happens when you run claude in a terminal, report it to Claude Code rather than here.

@@ -6,6 +6,8 @@ Bug reports, ideas and pull requests are all welcome.
 
 Open an issue and pick a template: [new issue](https://github.com/Oliver-Johnson/quick-send-for-claude/issues/new/choose). The forms ask for what's needed to reproduce a problem, such as your Windows version and the log. Logs can contain your instructions and parts of your documents, so remove anything private before pasting one.
 
+For a security problem, don't open an issue: report it privately as described in [SECURITY.md](SECURITY.md).
+
 If the problem also happens when you run `claude` in a terminal, it's a Claude Code problem rather than a Quick Send one: report it at [anthropics/claude-code](https://github.com/anthropics/claude-code/issues).
 
 ## Building and trying a change

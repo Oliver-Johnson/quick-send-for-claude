@@ -12,6 +12,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using Avalonia;
@@ -28,6 +29,7 @@ namespace ClaudeQuickSend
     {
         private readonly TrayIcon tray;
         private readonly NativeMenuItem startupItem;
+        private readonly List<NativeMenuItem> sizeItems = new List<NativeMenuItem>();
         private readonly AppState state;
         private readonly QuickSendWindow box;
         private readonly BlockingCollection<Job> queue = new BlockingCollection<Job>();
@@ -71,6 +73,19 @@ namespace ClaudeQuickSend
             startupItem.ToggleType = MenuItemToggleType.CheckBox;
             startupItem.IsChecked = Autostart.IsEnabled;
             menu.Items.Add(startupItem);
+            var sizeMenu = new NativeMenu();
+            foreach (int size in DisplayScale.Sizes)
+            {
+                int chosen = size;
+                NativeMenuItem item = Item(size + "%", delegate { SetSize(chosen); });
+                item.ToggleType = MenuItemToggleType.Radio;
+                item.IsChecked = size == state.SizePercent;
+                sizeItems.Add(item);
+                sizeMenu.Items.Add(item);
+            }
+            var sizeItem = new NativeMenuItem("Size");
+            sizeItem.Menu = sizeMenu;
+            menu.Items.Add(sizeItem);
             menu.Items.Add(new NativeMenuItemSeparator());
             menu.Items.Add(Item("Exit", TryExit));
 
@@ -116,6 +131,13 @@ namespace ClaudeQuickSend
                 case "logs": OpenLogsFolder(); break;
                 case "allowed-tools": OpenAllowedTools(); break;
                 case "quit": TryExit(); break;
+                default:
+                    int size;
+                    if (command.StartsWith("size-", StringComparison.Ordinal) && int.TryParse(command.Substring(5), out size))
+                    {
+                        SetSize(size);
+                    }
+                    break;
             }
         }
 
@@ -447,6 +469,61 @@ namespace ClaudeQuickSend
                 ShowMessage("Start at login", "Couldn't change the startup setting: " + ex.Message, null, null);
             }
             startupItem.IsChecked = Autostart.IsEnabled;
+        }
+
+        // ---- size ---------------------------------------------------------
+
+        // Avalonia's scale is fixed when it starts, so a new size takes a
+        // restart: straight away, unless Claude is still working.
+        private void SetSize(int size)
+        {
+            if (!DisplayScale.IsSize(size)) return;
+            for (int i = 0; i < sizeItems.Count; i++) sizeItems[i].IsChecked = DisplayScale.Sizes[i] == size;
+            if (size == state.SizePercent) return;
+            state.SizePercent = size;
+            box.SaveState();
+            if (pending > 0)
+            {
+                ShowMessage("Size " + size + "%",
+                    "Quick Send needs to restart to change size, and Claude is still working. " +
+                    "It changes the next time Quick Send starts.", "Restart now", Restart);
+                return;
+            }
+            Restart();
+        }
+
+        // Starts a new copy once this one has gone, then exits.
+        private void Restart()
+        {
+            string self = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(self))
+            {
+                ShowMessage("Couldn't restart", "Start Quick Send again to use the new size.", null, null);
+                return;
+            }
+            try
+            {
+                var start = new ProcessStartInfo("/bin/sh");
+                start.ArgumentList.Add("-c");
+                start.ArgumentList.Add("while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; exec \"$2\" --show");
+                start.ArgumentList.Add("sh");
+                start.ArgumentList.Add(Environment.ProcessId.ToString());
+                start.ArgumentList.Add(self);
+                start.UseShellExecute = false;
+                if (DisplayScale.SetHere)
+                {
+                    start.Environment.Remove(DisplayScale.ScreenFactors);
+                    start.Environment.Remove(DisplayScale.GlobalFactor);
+                }
+                Process.Start(start);
+            }
+            catch (Exception ex)
+            {
+                Program.Log(ex);
+                ShowMessage("Couldn't restart", "Start Quick Send again to use the new size.", null, null);
+                return;
+            }
+            Exit();
         }
 
         private void TryExit()

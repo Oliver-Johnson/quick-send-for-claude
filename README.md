@@ -201,6 +201,8 @@ The tray icon uses the StatusNotifierItem standard, which KDE, Cinnamon, XFCE, B
 
 - On Wayland, the box opens on the display it was last used on, because Wayland doesn't tell apps which window you're in or where the mouse is. On X11 it follows you, as on Windows.
 - Logs and `allowed-tools.txt` open in your default text editor.
+- To make the box, bubble and panel bigger, choose **Size** in the tray menu (100%, 115%, 130% or 150%), or run `claude-quick-send --size 130`. The app restarts at the new size. It goes on top of your display's own scale.
+- On Hyprland, the app reads each display's scale from Hyprland itself, so it's sharp on scaled displays, and hiding the box gives the keyboard back to the window you were in, even a fullscreen one. To show the box over fullscreen windows, add a window rule that pins it (`pin = true` for the class `claude-quick-send`), and bind a key to `claude-quick-send --toggle`.
 - Three environment variables change things without rebuilding: `QUICK_SEND_CLAUDE` (the full path to `claude`, if the app doesn't find it), `QUICK_SEND_MATH_FONT` (the path to a maths font file to use) and `QUICK_SEND_DATA_DIR` (where settings and logs go). To set one for the launcher, add it to `~/.config/environment.d/quick-send.conf` as `NAME=value` and log in again.
 - "Claude Code not found" on Linux usually means it's installed somewhere the desktop doesn't look, such as through nvm. The app checks `~/.local/bin`, npm, bun, volta, nvm and fnm; if yours is elsewhere, set `QUICK_SEND_CLAUDE`.
 

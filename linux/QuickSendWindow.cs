@@ -42,6 +42,7 @@ namespace ClaudeQuickSend
         private readonly AppState state;
         private readonly GlassSheet sheet;
         private IntPtr previousWindow;
+        private string previousHyprlandWindow; // on Hyprland, where X11 can't see Wayland apps
         private Screen placedScreen;
         private bool dragging, hiding, shuttingDown;
         private int visibilityToken;
@@ -335,6 +336,11 @@ namespace ClaudeQuickSend
         {
             IntPtr foreign = Desk.ForeignActiveWindow();
             if (foreign != IntPtr.Zero) previousWindow = foreign;
+            if (Hyprland.IsRunning)
+            {
+                string address = Hyprland.ForeignActiveWindow();
+                if (address != null) previousHyprlandWindow = address;
+            }
 
             // Open on the display you're working on: the one with the window you
             // were in, or the mouse if there isn't one.
@@ -397,7 +403,8 @@ namespace ClaudeQuickSend
             state.Save();
             hiding = true;
             int token = ++visibilityToken;
-            Desk.Restore(previousWindow);
+            if (previousHyprlandWindow != null) Hyprland.Focus(previousHyprlandWindow);
+            else Desk.Restore(previousWindow);
             sheet.PlayHide(this, 110, delegate
             {
                 if (token != visibilityToken) return; // shown again meanwhile

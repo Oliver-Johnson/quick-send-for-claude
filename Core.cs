@@ -312,6 +312,10 @@ namespace ClaudeQuickSend
         // than the old text above the new.
         public bool TrackChanges;
 
+        // How big the box, bubble and panel are drawn, in percent, on top of
+        // the display's own scale (Linux; see linux/Hyprland.cs).
+        public int SizePercent = 100;
+
         public string CurrentFolder
         {
             get { return Recent.Count > 0 ? Recent[0] : null; }
@@ -352,6 +356,15 @@ namespace ClaudeQuickSend
                     {
                         state.TrackChanges = value == "tracked";
                     }
+                    else if (key == "size")
+                    {
+                        int size;
+                        if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out size) &&
+                            size >= 50 && size <= 300)
+                        {
+                            state.SizePercent = size;
+                        }
+                    }
                 }
             }
             catch (Exception)
@@ -369,6 +382,7 @@ namespace ClaudeQuickSend
                 sb.AppendLine("place=" + PlaceX.ToString("0.####", CultureInfo.InvariantCulture) + "," +
                               PlaceY.ToString("0.####", CultureInfo.InvariantCulture));
                 sb.AppendLine("diffview=" + (TrackChanges ? "tracked" : "stacked"));
+                if (SizePercent != 100) sb.AppendLine("size=" + SizePercent.ToString(CultureInfo.InvariantCulture));
                 foreach (string folder in Recent)
                 {
                     sb.AppendLine("folder=" + folder);

@@ -102,11 +102,13 @@ namespace ClaudeQuickSend
             "  claude-quick-send --reply         show Claude's last reply\n" +
             "  claude-quick-send --logs          open the logs folder\n" +
             "  claude-quick-send --allowed-tools open the list of extra allowed tools\n" +
+            "  claude-quick-send --size 130      draw it bigger: 100, 115, 130 or 150 (percent)\n" +
             "  claude-quick-send --quit          exit the running app\n" +
             "  claude-quick-send --setup-shortcut  add the " + Settings.HotkeyLabel + " desktop shortcut (GNOME)\n";
 
         // Commands passed to the copy that's already running.
-        internal static readonly string[] Commands = { "toggle", "show", "reply", "logs", "allowed-tools", "quit" };
+        internal static readonly string[] Commands = { "toggle", "show", "reply", "logs", "allowed-tools", "quit",
+                                                       "size-100", "size-115", "size-130", "size-150" };
 
         // What the copy that starts the app was asked to do once it's up.
         public static string FirstCommand;
@@ -132,6 +134,26 @@ namespace ClaudeQuickSend
                 bool ok = DesktopShortcut.SetUp(out message);
                 Console.WriteLine(message);
                 return ok ? 0 : 1;
+            }
+            if (verb == "size")
+            {
+                int size;
+                if (args.Length < 2 || !int.TryParse(args[1].TrimEnd('%'), out size) || !DisplayScale.IsSize(size))
+                {
+                    Console.Error.WriteLine("Usage: claude-quick-send --size 100|115|130|150");
+                    return 2;
+                }
+                verb = "size-" + size;
+                // Not running: save it, and it's used when the app starts.
+                if (Instance.TryBecomeFirst())
+                {
+                    Instance.Release();
+                    AppState state = AppState.Load();
+                    state.SizePercent = size;
+                    state.Save();
+                    Console.WriteLine("Size set to " + size + "%.");
+                    return 0;
+                }
             }
             bool startup = verb == "startup";
             if (!startup && Array.IndexOf(Commands, verb) < 0)
@@ -177,6 +199,7 @@ namespace ClaudeQuickSend
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void RunApp(string[] args)
         {
+            DisplayScale.Apply(AppState.Load().SizePercent);
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args, ShutdownMode.OnExplicitShutdown);
         }
 

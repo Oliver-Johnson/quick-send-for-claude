@@ -111,6 +111,9 @@ namespace ClaudeQuickSend
             worker.Start();
 
             UpdateStatus();
+
+            // Avalonia has read its scale by now (the box's window exists).
+            DisplayScale.Restore();
         }
 
         private static NativeMenuItem Item(string header, Action action)
@@ -492,7 +495,12 @@ namespace ClaudeQuickSend
             Restart();
         }
 
-        // Starts a new copy once this one has gone, then exits.
+        // Starts a new copy once this one has gone, then exits. The copy is
+        // started from a small shell script that waits for this one to end.
+        // When the app runs as a systemd service (GNOME and KDE start login
+        // apps that way), systemd ends everything left in the service once
+        // this process exits, the script included; so the script is moved
+        // into a scope of its own first, where systemd allows it.
         private void Restart()
         {
             string self = Environment.ProcessPath;
@@ -501,29 +509,57 @@ namespace ClaudeQuickSend
                 ShowMessage("Couldn't restart", "Start Quick Send again to use the new size.", null, null);
                 return;
             }
+            bool started = false;
+            string systemdRun = FindOnPath("systemd-run");
+            if (systemdRun != null) started = StartRelaunch(self, systemdRun, true);
+            if (!started) started = StartRelaunch(self, null, false);
+            if (!started)
+            {
+                ShowMessage("Couldn't restart", "Start Quick Send again to use the new size.", null, null);
+                return;
+            }
+            Exit();
+        }
+
+        private static string FindOnPath(string name)
+        {
+            string path = Environment.GetEnvironmentVariable("PATH") ?? "/usr/local/bin:/usr/bin:/bin";
+            foreach (string dir in path.Split(':'))
+            {
+                if (dir.Length == 0) continue;
+                string candidate = Path.Combine(dir, name);
+                if (File.Exists(candidate)) return candidate;
+            }
+            return null;
+        }
+
+        private static bool StartRelaunch(string self, string systemdRun, bool scope)
+        {
             try
             {
-                var start = new ProcessStartInfo("/bin/sh");
+                var start = new ProcessStartInfo(scope ? systemdRun : "/bin/sh");
+                if (scope)
+                {
+                    foreach (string arg in new[] { "--user", "--scope", "--quiet", "--collect", "/bin/sh" }) start.ArgumentList.Add(arg);
+                }
                 start.ArgumentList.Add("-c");
                 start.ArgumentList.Add("while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; exec \"$2\" --show");
                 start.ArgumentList.Add("sh");
                 start.ArgumentList.Add(Environment.ProcessId.ToString());
                 start.ArgumentList.Add(self);
                 start.UseShellExecute = false;
-                if (DisplayScale.SetHere)
-                {
-                    start.Environment.Remove(DisplayScale.ScreenFactors);
-                    start.Environment.Remove(DisplayScale.GlobalFactor);
-                }
-                Process.Start(start);
+                Process p = Process.Start(start);
+                if (p == null) return false;
+                // systemd-run fails at once if there's no user session to ask
+                // (no systemd, or no session bus): then use the plain script.
+                if (scope && p.WaitForExit(400) && p.ExitCode != 0) return false;
+                return true;
             }
             catch (Exception ex)
             {
                 Program.Log(ex);
-                ShowMessage("Couldn't restart", "Start Quick Send again to use the new size.", null, null);
-                return;
+                return false;
             }
-            Exit();
         }
 
         private void TryExit()

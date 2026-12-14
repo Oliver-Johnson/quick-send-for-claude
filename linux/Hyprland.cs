@@ -22,7 +22,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 
@@ -192,20 +191,34 @@ namespace ClaudeQuickSend
         }
     }
 
-    // The scale Avalonia draws at: the display's, times the chosen size. Set
-    // through Avalonia's own environment variables before it starts, unless
-    // you've set one of them yourself.
+    // The scale Avalonia draws at: the display's, times the chosen size.
+    //
+    // Avalonia takes its scale from, first to last: its own variables
+    // (AVALONIA_SCREEN_SCALE_FACTORS, AVALONIA_GLOBAL_SCALE_FACTOR), which
+    // replace everything else; Qt's (QT_SCREEN_SCALE_FACTORS, with
+    // QT_SCALE_FACTOR multiplying it); and Xft.dpi, through which GNOME,
+    // Cinnamon, XFCE and others give X11 apps their scale. QT_SCALE_FACTOR
+    // also multiplies a scale from Xft.dpi. So:
+    //
+    // - On Hyprland, which gives X11 apps no scale, each display's scale
+    //   times the size goes in AVALONIA_SCREEN_SCALE_FACTORS.
+    // - Elsewhere the size goes in QT_SCALE_FACTOR (times any value it
+    //   already had), on top of whatever scale the desktop gives.
+    //
+    // Nothing is changed if you've set an AVALONIA_ scale yourself. The
+    // variables are put back once Avalonia has read them (Restore), so the
+    // programs the app starts (Claude Code, your editor) don't inherit them.
     internal static class DisplayScale
     {
         public const string ScreenFactors = "AVALONIA_SCREEN_SCALE_FACTORS";
         public const string GlobalFactor = "AVALONIA_GLOBAL_SCALE_FACTOR";
+        public const string QtFactor = "QT_SCALE_FACTOR";
 
         // The sizes offered, in percent.
         public static readonly int[] Sizes = { 100, 115, 130, 150 };
 
-        // True if the variables were set here (so a restart shouldn't pass
-        // them on as if they were yours).
-        public static bool SetHere { get; private set; }
+        // The values the variables had before Apply, to put back.
+        private static readonly Dictionary<string, string> original = new Dictionary<string, string>();
 
         public static bool IsSize(int percent)
         {
@@ -218,76 +231,46 @@ namespace ClaudeQuickSend
                 !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(GlobalFactor))) return;
             double size = (IsSize(sizePercent) ? sizePercent : 100) / 100.0;
 
-            if (Hyprland.IsRunning)
+            if (Hyprland.IsRunning && Hyprland.XwaylandZeroScaling())
             {
-                if (Hyprland.XwaylandZeroScaling())
+                var parts = new List<string>();
+                foreach (var m in Hyprland.MonitorScales())
                 {
-                    var parts = new List<string>();
-                    foreach (var m in Hyprland.MonitorScales())
-                    {
-                        parts.Add(m.Key + "=" + Format(m.Value * size));
-                    }
-                    if (parts.Count > 0)
-                    {
-                        Set(ScreenFactors, string.Join(";", parts));
-                        return;
-                    }
+                    parts.Add(m.Key + "=" + Format(m.Value * size));
                 }
-                // Hyprland scales X11 apps itself: only the size is ours to add.
-                if (size != 1) Set(GlobalFactor, Format(size));
-                return;
+                if (parts.Count > 0)
+                {
+                    Set(ScreenFactors, string.Join(";", parts));
+                    return;
+                }
             }
 
-            // Other desktops tell X11 apps their scale through Xft.dpi, which
-            // Avalonia follows; the size only needs adding when it isn't 100%.
             if (size == 1) return;
-            Set(GlobalFactor, Format(XftScale() * size));
+            double qt;
+            string had = Environment.GetEnvironmentVariable(QtFactor);
+            if (!double.TryParse(had, NumberStyles.Float, CultureInfo.InvariantCulture, out qt) || qt <= 0) qt = 1;
+            Set(QtFactor, Format(qt * size));
+        }
+
+        // Puts the variables back as they were before Apply.
+        public static void Restore()
+        {
+            foreach (var pair in original)
+            {
+                Environment.SetEnvironmentVariable(pair.Key, pair.Value);
+            }
+            original.Clear();
         }
 
         private static void Set(string name, string value)
         {
+            if (!original.ContainsKey(name)) original[name] = Environment.GetEnvironmentVariable(name);
             Environment.SetEnvironmentVariable(name, value);
-            SetHere = true;
         }
 
         private static string Format(double v)
         {
             return Math.Round(v, 3).ToString("0.###", CultureInfo.InvariantCulture);
         }
-
-        // The desktop's scale from Xft.dpi (96 is 100%), or 1 if it isn't set.
-        private static double XftScale()
-        {
-            if (!Session.HasX11) return 1;
-            IntPtr display = IntPtr.Zero;
-            try
-            {
-                display = XOpenDisplay(IntPtr.Zero);
-                if (display == IntPtr.Zero) return 1;
-                string resources = Marshal.PtrToStringAnsi(XResourceManagerString(display));
-                if (resources == null) return 1;
-                foreach (string line in resources.Split('\n'))
-                {
-                    if (!line.StartsWith("Xft.dpi:", StringComparison.Ordinal)) continue;
-                    double dpi;
-                    if (double.TryParse(line.Substring(8).Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out dpi) && dpi > 0)
-                    {
-                        return dpi / 96.0;
-                    }
-                }
-            }
-            catch (Exception)
-            {
-            }
-            finally
-            {
-                if (display != IntPtr.Zero) XCloseDisplay(display);
-            }
-            return 1;
-        }
-
-        [DllImport("libX11.so.6")] private static extern IntPtr XOpenDisplay(IntPtr name);
-        [DllImport("libX11.so.6")] private static extern int XCloseDisplay(IntPtr display);
-        [DllImport("libX11.so.6")] private static extern IntPtr XResourceManagerString(IntPtr display);
     }
 }

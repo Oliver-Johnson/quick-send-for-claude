@@ -2,7 +2,9 @@
 # shared code (Core.cs, Replies.cs, Maths.cs) can't break one of them unseen.
 # Each Linux build is also started on a virtual X11 display, on a machine of
 # its own architecture, and checked by linux/smoke-test.sh.
-# Pushing a tag such as v1.0.0 also publishes the Linux downloads as a release.
+# Pushing a tag such as v1.1.0 also publishes a release with the downloads:
+# ClaudeQuickSend.exe and the Linux x64 and arm64 archives. Its notes start
+# with .github/release-notes.md, followed by the list of merged changes.
 name: Build
 
 on:
@@ -24,6 +26,11 @@ jobs:
       - name: Build with the C# compiler in Windows
         shell: cmd
         run: build.bat nopause
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeQuickSend-windows
+          path: ClaudeQuickSend.exe
+          if-no-files-found: error
 
   linux:
     name: Linux ${{ matrix.arch }}
@@ -71,12 +78,15 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
+          path: dist
           merge-multiple: true
-      - name: Publish the Linux downloads
+      - name: Publish the downloads
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
-          gh release create "$GITHUB_REF_NAME" claude-quick-send-linux-*.tar.gz
-          --repo "$GITHUB_REPOSITORY" --title "Quick Send $GITHUB_REF_NAME" --generate-notes
+          gh release create "$GITHUB_REF_NAME" dist/ClaudeQuickSend.exe dist/claude-quick-send-linux-*.tar.gz
+          --repo "$GITHUB_REPOSITORY" --title "Quick Send $GITHUB_REF_NAME"
+          --notes-file .github/release-notes.md --generate-notes

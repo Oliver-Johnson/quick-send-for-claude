@@ -21,7 +21,13 @@ These are for Windows; for Linux, see [Linux](#linux).
 - Windows 10 or 11. The .NET Framework 4.8 it uses is part of Windows.
 - Claude Code, signed in to your Claude account. Either install it on its own, or use the copy that comes with the Claude desktop app. Runs count toward your normal plan usage.
 
-## Build on Windows
+## Install on Windows
+
+Download `ClaudeQuickSend.exe` from the [latest release](https://github.com/Oliver-Johnson/quick-send-for-claude/releases/latest) and put it in a folder where it can stay, such as `C:\Tools\QuickSend`. Double-click it, and an orange icon appears in the system tray (it may be under the ^ arrow).
+
+The exe isn't code-signed, so the first time you run it Windows may say "Windows protected your PC". Choose **More info**, then **Run anyway**.
+
+To build it yourself instead:
 
 1. Download this repository: **Code → Download ZIP** on GitHub, then extract it to a folder such as `C:\Tools\QuickSend`. Or clone it with git.
 2. Double-click `build.bat`. It uses the C# compiler built into Windows, so there's nothing to install. If Windows warns that the file came from the internet, choose **Run** (or, before extracting, right-click the ZIP, choose **Properties** and tick **Unblock**).

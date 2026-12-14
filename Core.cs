@@ -25,6 +25,7 @@ namespace ClaudeQuickSend
         public static readonly string DataDir = DataDirectory();
         public static readonly string LogDir = Path.Combine(DataDir, "logs");
         public static readonly string StateFile = Path.Combine(DataDir, "state.txt");
+        public static readonly string CostsFile = Path.Combine(DataDir, "session-costs.txt");
         public static readonly string ErrorLog = Path.Combine(DataDir, "errors.log");
 
         private static string DataDirectory()
@@ -413,6 +414,89 @@ namespace ClaudeQuickSend
     }
 
     // -----------------------------------------------------------------------
+    // What each request cost (session-costs.txt in Paths.DataDir). When it
+    // continues a session, Claude Code reports the session's running total
+    // rather than the cost of the run, so a request's own cost is the rise
+    // since the last request in that session. Only the worker thread calls it.
+    // -----------------------------------------------------------------------
+    internal static class SessionCosts
+    {
+        private const int Keep = 100;   // sessions remembered, newest first
+
+        // Sets reply.RequestCostUsd and reply.SessionCostUsd from reply.CostUsd.
+        public static void Count(Reply reply, bool newSession)
+        {
+            if (reply.CostUsd < 0) return;
+            List<string[]> rows = Load();
+            int i = string.IsNullOrEmpty(reply.SessionId) ? -1 : rows.FindIndex(r => r[0] == reply.SessionId);
+            double lastReported, lastTotal;
+            if (i >= 0 && !newSession && Number(rows[i][1], out lastReported) && Number(rows[i][2], out lastTotal))
+            {
+                // A smaller figure means Claude Code started counting again
+                // from nothing, so all of it is this request's.
+                reply.RequestCostUsd = reply.CostUsd >= lastReported ? reply.CostUsd - lastReported : reply.CostUsd;
+                reply.SessionCostUsd = lastTotal + reply.RequestCostUsd;
+            }
+            else
+            {
+                // A new session costs what this request did; a continued one
+                // seen here for the first time has no earlier total to go on.
+                if (newSession) reply.RequestCostUsd = reply.CostUsd;
+                reply.SessionCostUsd = reply.CostUsd;
+            }
+            if (string.IsNullOrEmpty(reply.SessionId)) return;
+
+            if (i >= 0) rows.RemoveAt(i);
+            rows.Insert(0, new[] { reply.SessionId, Text(reply.CostUsd), Text(reply.SessionCostUsd) });
+            if (rows.Count > Keep) rows.RemoveRange(Keep, rows.Count - Keep);
+            Save(rows);
+        }
+
+        // Each line: session id, Claude Code's last reported figure, our total.
+        private static List<string[]> Load()
+        {
+            var rows = new List<string[]>();
+            try
+            {
+                if (!File.Exists(Paths.CostsFile)) return rows;
+                foreach (string line in File.ReadAllLines(Paths.CostsFile, Encoding.UTF8))
+                {
+                    string[] parts = line.Split(' ');
+                    if (parts.Length == 3 && parts[0].Length > 0) rows.Add(parts);
+                }
+            }
+            catch (Exception)
+            {
+            }
+            return rows;
+        }
+
+        private static void Save(List<string[]> rows)
+        {
+            try
+            {
+                Directory.CreateDirectory(Paths.DataDir);
+                var sb = new StringBuilder();
+                foreach (string[] row in rows) sb.AppendLine(string.Join(" ", row));
+                File.WriteAllText(Paths.CostsFile, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private static string Text(double usd)
+        {
+            return usd.ToString("R", CultureInfo.InvariantCulture);
+        }
+
+        private static bool Number(string text, out double usd)
+        {
+            return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out usd) && usd >= 0;
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // One instruction, and the code that runs Claude Code for it
     // -----------------------------------------------------------------------
     internal enum JobProblem
@@ -496,6 +580,7 @@ namespace ClaudeQuickSend
                 job.Reply.Headline = ResponseBlock.FirstSentence(output);
             }
             job.Reply.Folder = job.Folder;
+            SessionCosts.Count(job.Reply, !job.Continue || job.FellBackToNewSession);
 
             if (code != 0)
             {
@@ -651,11 +736,13 @@ namespace ClaudeQuickSend
                 sb.AppendLine("Finished: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
                 sb.AppendLine("Session:  " + session);
                 sb.AppendLine("Output:   " + (job.Mode ?? ""));
-                if (reply.Turns > 0 && reply.CostUsd >= 0)
+                if (reply.Turns > 0 && reply.SessionCostUsd >= 0)
                 {
-                    sb.AppendLine("Usage:    " + reply.Turns + (reply.Turns == 1 ? " turn" : " turns") + ", about $" +
-                                  reply.CostUsd.ToString("0.000", CultureInfo.InvariantCulture) +
-                                  " at API prices");
+                    sb.AppendLine("Usage:    " + reply.Turns + (reply.Turns == 1 ? " turn" : " turns") +
+                                  " (costs are estimates at API prices)");
+                    sb.AppendLine("This request cost: " + (reply.RequestCostUsd >= 0 ? Dollars(reply.RequestCostUsd)
+                                  : "not known, as Quick Send has no earlier total for this session"));
+                    sb.AppendLine("Session total:     " + Dollars(reply.SessionCostUsd));
                 }
                 sb.AppendLine("Exit code: " + job.ExitCode + (job.ExitCode == 0 ? " (ok)" : ""));
                 sb.AppendLine();
@@ -696,6 +783,11 @@ namespace ClaudeQuickSend
             catch (Exception)
             {
             }
+        }
+
+        private static string Dollars(double usd)
+        {
+            return "$" + usd.ToString("0.000", CultureInfo.InvariantCulture);
         }
 
         private static bool Has(string text, string what)

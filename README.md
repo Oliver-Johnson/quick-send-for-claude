@@ -132,7 +132,7 @@ The `Settings` section at the top of `ClaudeQuickSend.cs` (`linux/Program.cs` on
 
 To change how Claude is told to reply, edit `ReplyFormats.Prompt` in `Replies.cs`. Rebuild after changing anything.
 
-Logs and remembered folders are kept in `%APPDATA%\ClaudeQuickSend` (`~/.config/ClaudeQuickSend` on Linux). If the box itself ever misbehaves, `errors.log` in the same folder records what went wrong.
+Logs and remembered folders are kept in `%APPDATA%\ClaudeQuickSend` (`~/.config/ClaudeQuickSend` on Linux). Each log gives what that request cost and what its session has cost so far, both estimated at API prices; `session-costs.txt` keeps the running totals this needs. If the box itself ever misbehaves, `errors.log` in the same folder records what went wrong.
 
 The box is drawn with WPF as smoked glass with a bright rim and springy buttons. It's all built in code (no XAML), so `build.bat` still needs nothing installed.
 

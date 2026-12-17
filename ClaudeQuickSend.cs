@@ -1312,6 +1312,109 @@ namespace ClaudeQuickSend
     }
 
     // -----------------------------------------------------------------------
+    // Letting clicks through the shadow
+    // -----------------------------------------------------------------------
+    // A glass window is bigger than its glass, to leave room for the shadow,
+    // and Windows gives a window every click on a pixel it has drawn, however
+    // faint. So the shadow would swallow clicks meant for whatever is under
+    // it. When the mouse moves onto the shadow this makes the window
+    // click-through, then watches for the mouse coming back onto the glass
+    // (or leaving the window) to turn that off again.
+    internal sealed class ShadowClickThrough
+    {
+        // Room just around the glass that still counts as glass, so a quick
+        // move onto it has a moment to turn clicks back on before the press.
+        private const double Grace = 6;
+
+        private readonly Window window;
+        private readonly double padSide, padTop, padBottom;
+        private readonly System.Windows.Threading.DispatcherTimer watch;
+        private IntPtr hwnd;
+        private bool through;
+
+        // The glass's corner radius, in pixels at 100% scaling.
+        public double Radius;
+
+        public ShadowClickThrough(Window window, double padSide, double padTop, double padBottom, double radius)
+        {
+            this.window = window;
+            this.padSide = padSide;
+            this.padTop = padTop;
+            this.padBottom = padBottom;
+            Radius = radius;
+            watch = new System.Windows.Threading.DispatcherTimer(
+                System.Windows.Threading.DispatcherPriority.Input, window.Dispatcher);
+            watch.Interval = TimeSpan.FromMilliseconds(15);
+            watch.Tick += delegate { Watch(); };
+            window.SourceInitialized += delegate
+            {
+                hwnd = new WindowInteropHelper(window).Handle;
+                HwndSource.FromHwnd(hwnd).AddHook(WndProc);
+            };
+            window.IsVisibleChanged += delegate
+            {
+                if (!window.IsVisible) SetThrough(false);
+            };
+            window.Closed += delegate { watch.Stop(); };
+        }
+
+        private IntPtr WndProc(IntPtr h, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            // Not while something holds the mouse (a drag, a text selection,
+            // an open menu): those need to see it wherever it goes.
+            if (msg == Native.WM_NCHITTEST && !through && Mouse.Captured == null)
+            {
+                long xy = lParam.ToInt64();
+                if (!OnGlass((short)(xy & 0xFFFF), (short)((xy >> 16) & 0xFFFF))) SetThrough(true);
+            }
+            return IntPtr.Zero;
+        }
+
+        private void Watch()
+        {
+            Native.POINT p;
+            Native.RECT win;
+            if (!window.IsVisible || !Native.GetCursorPos(out p) || !Native.GetWindowRect(hwnd, out win) ||
+                p.X < win.Left || p.X >= win.Right || p.Y < win.Top || p.Y >= win.Bottom || OnGlass(p.X, p.Y))
+            {
+                SetThrough(false);
+            }
+        }
+
+        // Whether a point on screen, in pixels, is on the glass or just around it.
+        private bool OnGlass(int x, int y)
+        {
+            Native.RECT win;
+            if (hwnd == IntPtr.Zero || !Native.GetWindowRect(hwnd, out win)) return true;
+            double s = Native.MonitorScale(Native.MonitorOfWindow(hwnd));
+            double left = win.Left + (padSide - Grace) * s, right = win.Right - (padSide - Grace) * s;
+            double top = win.Top + (padTop - Grace) * s, bottom = win.Bottom - (padBottom - Grace) * s;
+            if (x < left || x > right || y < top || y > bottom) return false;
+            // Round the corners off as the glass does.
+            double r = (Radius + Grace) * s;
+            double dx = x - Math.Max(left + r, Math.Min(x, right - r));
+            double dy = y - Math.Max(top + r, Math.Min(y, bottom - r));
+            return dx * dx + dy * dy <= r * r;
+        }
+
+        private void SetThrough(bool on)
+        {
+            if (on == through || hwnd == IntPtr.Zero) return;
+            through = on;
+            if (on)
+            {
+                Native.AddExStyle(hwnd, Native.WS_EX_TRANSPARENT);
+                watch.Start();
+            }
+            else
+            {
+                Native.RemoveExStyle(hwnd, Native.WS_EX_TRANSPARENT);
+                watch.Stop();
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // The floating box
     // -----------------------------------------------------------------------
     internal sealed class QuickSendWindow : Window
@@ -1376,6 +1479,7 @@ namespace ClaudeQuickSend
 
             Content = BuildVisuals();
             UpdateFolderChip();
+            new ShadowClickThrough(this, PadSide, PadTop, PadBottom, Radius);
 
             SourceInitialized += OnSourceInitialized;
             PreviewKeyDown += OnPreviewKeyDown;
@@ -2296,9 +2400,11 @@ namespace ClaudeQuickSend
         public const uint MOD_ALT = 0x0001, MOD_CONTROL = 0x0002, MOD_SHIFT = 0x0004, MOD_WIN = 0x0008;
         public const uint MOD_NOREPEAT = 0x4000;
         public const int WM_HOTKEY = 0x0312;
+        public const int WM_NCHITTEST = 0x0084;
 
         public const int GWL_EXSTYLE = -20;
         public const long WS_EX_TOOLWINDOW = 0x00000080;
+        public const long WS_EX_TRANSPARENT = 0x00000020;
 
         public const uint SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010;
 
@@ -2393,6 +2499,20 @@ namespace ClaudeQuickSend
             {
                 int style = GetWindowLong32(hwnd, GWL_EXSTYLE);
                 SetWindowLong32(hwnd, GWL_EXSTYLE, style | (int)flags);
+            }
+        }
+
+        public static void RemoveExStyle(IntPtr hwnd, long flags)
+        {
+            if (IntPtr.Size == 8)
+            {
+                long style = GetWindowLongPtr64(hwnd, GWL_EXSTYLE).ToInt64();
+                SetWindowLongPtr64(hwnd, GWL_EXSTYLE, new IntPtr(style & ~flags));
+            }
+            else
+            {
+                int style = GetWindowLong32(hwnd, GWL_EXSTYLE);
+                SetWindowLong32(hwnd, GWL_EXSTYLE, style & ~(int)flags);
             }
         }
 

@@ -154,10 +154,12 @@ namespace ClaudeQuickSend
 
         private readonly ScaleTransform hostScale = new ScaleTransform(1, 1);
         private readonly TranslateTransform hostShift = new TranslateTransform();
+        private readonly ShadowClickThrough clickThrough;
         private bool dragging, closing;
 
         protected FloatingSheet(bool noActivate)
         {
+            clickThrough = new ShadowClickThrough(this, PadSide, PadTop, PadBottom, 0);
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
             Background = Brushes.Transparent;
@@ -205,6 +207,7 @@ namespace ClaudeQuickSend
         {
             GlassW = width;
             GlassH = height;
+            clickThrough.Radius = radius;
             Width = width + 2 * PadSide;
             Height = height + PadTop + PadBottom;
 

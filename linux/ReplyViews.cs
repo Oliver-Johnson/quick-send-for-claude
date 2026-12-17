@@ -214,9 +214,11 @@ namespace ClaudeQuickSend
     internal sealed class ReplyBubble : FloatingSheet
     {
         private const double W = 392, Radius = 20;
+        private const int MaxOptions = 4;
 
         private readonly Reply reply;
         private readonly DispatcherTimer timer = new DispatcherTimer();
+        private GlassButton readMore;     // a question's way to the panel, shown only when needed
 
         public ReplyBubble(Reply reply, IReplyHost host) : base(true, host)
         {
@@ -225,6 +227,22 @@ namespace ClaudeQuickSend
 
             Control content = Build();
             content.Measure(new Size(W, double.PositiveInfinity));
+            // A question the bubble had to cut short gets a button to the
+            // panel, which shows all of it.
+            if (readMore != null)
+            {
+                content.Arrange(new Rect(0, 0, W, content.DesiredSize.Height));
+                if (reply.Options.Count > MaxOptions || Views.CutShort(content))
+                {
+                    readMore.IsVisible = true;
+                    // Not in a window yet, so the change doesn't reach the
+                    // controls around the button by itself.
+                    var bar = readMore.Parent as Layoutable;
+                    if (bar != null) bar.InvalidateMeasure();
+                    content.InvalidateMeasure();
+                    content.Measure(new Size(W, double.PositiveInfinity));
+                }
+            }
             SetGlass(content, W, Math.Ceiling(content.DesiredSize.Height), Radius);
 
             bool waits = reply.Format == ReplyFormat.Question && reply.Options.Count > 0;
@@ -335,7 +353,7 @@ namespace ClaudeQuickSend
                     Views.MaxLines(q, 4);
                     stack.Children.Add(q);
                 }
-                AddRows(stack, reply.Options, 4, 2);
+                AddRows(stack, reply.Options, MaxOptions, 2);
             }
             else if (!reply.RunFailed)
             {
@@ -385,6 +403,9 @@ namespace ClaudeQuickSend
             {
                 case ReplyFormat.Question:
                     bar.Children.Add(Views.Button(Icons.Document, "Log", false, "Open the log", openLog));
+                    readMore = Views.Button(Icons.Read, "Read more", false, "See the whole question", openPanel);
+                    readMore.IsVisible = false;
+                    bar.Children.Add(readMore);
                     bar.Children.Add(Views.Button(Icons.Reply, "Reply…", true, "Write your own answer in the box",
                         delegate
                         {
@@ -944,7 +965,7 @@ namespace ClaudeQuickSend
             foreach (string option in reply.Options)
             {
                 string instruction = option;
-                list.Children.Add(Views.ActionRow(Icons.Forward, instruction, 3, "Send this to Claude", delegate
+                list.Children.Add(Views.ActionRow(Icons.Forward, instruction, Views.AllLines, "Send this to Claude", delegate
                 {
                     Host.SendFollowUp(reply, instruction);
                     FadeAway();
@@ -1138,11 +1159,45 @@ namespace ClaudeQuickSend
             return t;
         }
 
+        // For MaxLines: the same line spacing, but never cut short.
+        public const int AllLines = 0;
+
         public static void MaxLines(TextBlock t, int lines)
         {
             t.LineHeight = Math.Round(t.FontSize * 1.36);
             t.MaxLines = lines;
             t.TextTrimming = TextTrimming.WordEllipsis;
+        }
+
+        // Whether MaxLines cut any text in root short. Call it once root has
+        // been measured and arranged, so each text knows its width.
+        public static bool CutShort(Control root)
+        {
+            var t = root as TextBlock;
+            if (t != null)
+            {
+                if (t.MaxLines <= 0 || t.Bounds.Width <= 0) return false;
+                var whole = new TextBlock();
+                whole.Text = t.Text;
+                whole.FontFamily = t.FontFamily;
+                whole.FontSize = t.FontSize;
+                whole.FontWeight = t.FontWeight;
+                whole.LineHeight = t.LineHeight;
+                whole.TextWrapping = t.TextWrapping;
+                whole.Measure(new Size(t.Bounds.Width, double.PositiveInfinity));
+                return whole.DesiredSize.Height > t.DesiredSize.Height - t.Margin.Top - t.Margin.Bottom + 0.5;
+            }
+            var panel = root as Panel;
+            if (panel != null)
+            {
+                foreach (Control child in panel.Children)
+                {
+                    if (CutShort(child)) return true;
+                }
+                return false;
+            }
+            var decorator = root as Decorator;
+            return decorator != null && decorator.Child != null && CutShort(decorator.Child);
         }
 
         public static TextBlock Caption(string text)

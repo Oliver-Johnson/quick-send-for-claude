@@ -214,6 +214,7 @@ namespace ClaudeQuickSend
     internal sealed class ReplyBubble : FloatingSheet
     {
         private const double W = 392, Radius = 20;
+        private const int MaxOptions = 4;
 
         private readonly Reply reply;
         private readonly DispatcherTimer timer = new DispatcherTimer();
@@ -223,7 +224,7 @@ namespace ClaudeQuickSend
             this.reply = reply;
             Title = "Claude's reply";
 
-            Control content = Build();
+            Control content = Build(CutsQuestionShort());
             content.Measure(new Size(W, double.PositiveInfinity));
             SetGlass(content, W, Math.Ceiling(content.DesiredSize.Height), Radius);
 
@@ -296,7 +297,21 @@ namespace ClaudeQuickSend
             MoveGlass(x, y);
         }
 
-        private Control Build()
+        // Whether the bubble has to cut a question short, so it needs a button
+        // to the panel, which shows all of it. A copy of the bubble is laid
+        // out to find out, so the bubble itself is built once, with the
+        // button or without it.
+        private bool CutsQuestionShort()
+        {
+            if (reply.RunFailed || reply.Format != ReplyFormat.Question) return false;
+            if (reply.Options.Count > MaxOptions) return true;
+            Control trial = Build(false);
+            trial.Measure(new Size(W, double.PositiveInfinity));
+            trial.Arrange(new Rect(0, 0, W, trial.DesiredSize.Height));
+            return Views.CutShort(trial);
+        }
+
+        private Control Build(bool readMore)
         {
             var stack = new StackPanel();
             stack.Margin = new Thickness(16, 12, 10, 14);
@@ -335,7 +350,7 @@ namespace ClaudeQuickSend
                     Views.MaxLines(q, 4);
                     stack.Children.Add(q);
                 }
-                AddRows(stack, reply.Options, 4, 2);
+                AddRows(stack, reply.Options, MaxOptions, 2);
             }
             else if (!reply.RunFailed)
             {
@@ -346,7 +361,7 @@ namespace ClaudeQuickSend
             bar.Orientation = Orientation.Horizontal;
             bar.HorizontalAlignment = HorizontalAlignment.Right;
             bar.Margin = new Thickness(0, 12, 4, 0);
-            AddButtons(bar);
+            AddButtons(bar, readMore);
             stack.Children.Add(bar);
             return stack;
         }
@@ -368,7 +383,7 @@ namespace ClaudeQuickSend
             stack.Children.Add(list);
         }
 
-        private void AddButtons(Panel bar)
+        private void AddButtons(Panel bar, bool readMore)
         {
             Action openLog = delegate
             {
@@ -385,6 +400,10 @@ namespace ClaudeQuickSend
             {
                 case ReplyFormat.Question:
                     bar.Children.Add(Views.Button(Icons.Document, "Log", false, "Open the log", openLog));
+                    if (readMore)
+                    {
+                        bar.Children.Add(Views.Button(Icons.Read, "Read more", false, "See the whole question", openPanel));
+                    }
                     bar.Children.Add(Views.Button(Icons.Reply, "Reply…", true, "Write your own answer in the box",
                         delegate
                         {
@@ -440,6 +459,7 @@ namespace ClaudeQuickSend
     {
         private const double W = 580, Radius = 22, Side = 20;
         private const double BodyW = W - 2 * Side;
+        private const double RowReach = 8;   // clickable rows start this far left of the text, so the words in them line up with it
         private const int MaxCards = 40;
 
         private readonly Reply reply;
@@ -659,9 +679,12 @@ namespace ClaudeQuickSend
             scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
             scroller.Focusable = false;
-            // The scroll bar sits in the margin, not over the text.
-            scroller.Margin = new Thickness(0, 0, -14, 0);
-            scroller.Padding = new Thickness(0, 0, 14, 0);
+            // The scroll bar sits in the margin, not over the text. And the
+            // scroller cuts off whatever is outside it, so it reaches as far
+            // left as the rows do (or their rounded corners would be cut
+            // square), with the text starting back where it was.
+            scroller.Margin = new Thickness(-RowReach, 0, -14, 0);
+            scroller.Padding = new Thickness(RowReach, 0, 14, 0);
             // Nothing beyond the headline: just the header and the buttons.
             if (tabViews.Count == 0) scroller.IsVisible = false;
             return scroller;
@@ -677,7 +700,7 @@ namespace ClaudeQuickSend
             if (reply.Suggestions.Count > 0 && !reply.RunFailed)
             {
                 var list = new StackPanel();
-                list.Margin = new Thickness(-8, 0, 0, 8);
+                list.Margin = new Thickness(-RowReach, 0, 0, 8);
                 foreach (string suggestion in reply.Suggestions)
                 {
                     string instruction = suggestion;
@@ -753,7 +776,7 @@ namespace ClaudeQuickSend
                     Host.SendFollowUp(reply, "I've now allowed " + string.Join(", ", rules.ToArray()) + ". Please try again.");
                     FadeAway();
                 });
-            retry.Margin = new Thickness(-8, -4, 0, 8);
+            retry.Margin = new Thickness(-RowReach, -4, 0, 8);
             retry.IsVisible = false;
 
             bool prefixes = rules.Exists(r => r.EndsWith(":*)"));
@@ -940,11 +963,11 @@ namespace ClaudeQuickSend
         private void AddQuestion(StackPanel stack)
         {
             var list = new StackPanel();
-            list.Margin = new Thickness(-8, 8, 0, 0);
+            list.Margin = new Thickness(-RowReach, 8, 0, 0);
             foreach (string option in reply.Options)
             {
                 string instruction = option;
-                list.Children.Add(Views.ActionRow(Icons.Forward, instruction, 3, "Send this to Claude", delegate
+                list.Children.Add(Views.ActionRow(Icons.Forward, instruction, Views.AllLines, "Send this to Claude", delegate
                 {
                     Host.SendFollowUp(reply, instruction);
                     FadeAway();
@@ -1138,11 +1161,45 @@ namespace ClaudeQuickSend
             return t;
         }
 
+        // For MaxLines: the same line spacing, but never cut short.
+        public const int AllLines = 0;
+
         public static void MaxLines(TextBlock t, int lines)
         {
             t.LineHeight = Math.Round(t.FontSize * 1.36);
             t.MaxLines = lines;
             t.TextTrimming = TextTrimming.WordEllipsis;
+        }
+
+        // Whether MaxLines cut any text in root short. Call it once root has
+        // been measured and arranged, so each text knows its width.
+        public static bool CutShort(Control root)
+        {
+            var t = root as TextBlock;
+            if (t != null)
+            {
+                if (t.MaxLines <= 0 || t.Bounds.Width <= 0) return false;
+                var whole = new TextBlock();
+                whole.Text = t.Text;
+                whole.FontFamily = t.FontFamily;
+                whole.FontSize = t.FontSize;
+                whole.FontWeight = t.FontWeight;
+                whole.LineHeight = t.LineHeight;
+                whole.TextWrapping = t.TextWrapping;
+                whole.Measure(new Size(t.Bounds.Width, double.PositiveInfinity));
+                return whole.DesiredSize.Height > t.DesiredSize.Height - t.Margin.Top - t.Margin.Bottom + 0.5;
+            }
+            var panel = root as Panel;
+            if (panel != null)
+            {
+                foreach (Control child in panel.Children)
+                {
+                    if (CutShort(child)) return true;
+                }
+                return false;
+            }
+            var decorator = root as Decorator;
+            return decorator != null && decorator.Child != null && CutShort(decorator.Child);
         }
 
         public static TextBlock Caption(string text)

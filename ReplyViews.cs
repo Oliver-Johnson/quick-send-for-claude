@@ -154,10 +154,12 @@ namespace ClaudeQuickSend
 
         private readonly ScaleTransform hostScale = new ScaleTransform(1, 1);
         private readonly TranslateTransform hostShift = new TranslateTransform();
+        private readonly ShadowClickThrough clickThrough;
         private bool dragging, closing;
 
         protected FloatingSheet(bool noActivate)
         {
+            clickThrough = new ShadowClickThrough(this, PadSide, PadTop, PadBottom, 0);
             WindowStyle = WindowStyle.None;
             AllowsTransparency = true;
             Background = Brushes.Transparent;
@@ -205,6 +207,7 @@ namespace ClaudeQuickSend
         {
             GlassW = width;
             GlassH = height;
+            clickThrough.Radius = radius;
             Width = width + 2 * PadSide;
             Height = height + PadTop + PadBottom;
 
@@ -1979,6 +1982,8 @@ namespace ClaudeQuickSend
             para.Clear();
         }
 
+        // A block of code, with a button in its top right corner that shows
+        // while the mouse is over the block and copies just this block.
         private static FrameworkElement CodeBlock(string code)
         {
             var box = new Border();
@@ -1987,11 +1992,55 @@ namespace ClaudeQuickSend
             box.BorderBrush = Palette.CardEdge;
             box.BorderThickness = new Thickness(1);
             box.Padding = new Thickness(12, 8, 12, 9);
-            box.Margin = new Thickness(0, 0, 0, 9);
             TextBlock t = Views.Text(code, 12.5, FontWeights.Normal, Theme.Fg);
             t.FontFamily = Mono;
             box.Child = t;
-            return box;
+
+            TextBlock icon = Theme.Glyph(Glyphs.Copy, 12, Theme.Fg2);
+            var copy = new GlassButton(icon, 28, 28, ButtonLook.Bead);
+            copy.ToolTip = "Copy this block";
+            // Nearly opaque behind the glass, so code under the button doesn't show through.
+            var corner = new Border();
+            corner.CornerRadius = new CornerRadius(14);
+            corner.Background = Theme.Smoked;
+            corner.HorizontalAlignment = HorizontalAlignment.Right;
+            corner.VerticalAlignment = VerticalAlignment.Top;
+            corner.Margin = new Thickness(0, 5, 5, 0);
+            corner.Opacity = 0;
+            corner.Child = copy;
+
+            DispatcherTimer reset = null;
+            copy.Click += delegate
+            {
+                try
+                {
+                    Clipboard.SetText(code.Replace("\n", "\r\n"));
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+                icon.Text = Glyphs.Check;
+                icon.Foreground = Palette.Of(Palette.Green, 255);
+                if (reset != null) reset.Stop();
+                reset = new DispatcherTimer();
+                reset.Interval = TimeSpan.FromSeconds(1.6);
+                reset.Tick += delegate
+                {
+                    reset.Stop();
+                    icon.Text = Glyphs.Copy;
+                    icon.Foreground = Theme.Fg2;
+                };
+                reset.Start();
+            };
+
+            var block = new Grid();
+            block.Margin = new Thickness(0, 0, 0, 9);
+            block.Children.Add(box);
+            block.Children.Add(corner);
+            block.MouseEnter += delegate { Anim.To(corner, UIElement.OpacityProperty, 1, 140, Anim.EaseOut()); };
+            block.MouseLeave += delegate { Anim.To(corner, UIElement.OpacityProperty, 0, 220, Anim.EaseOut()); };
+            return block;
         }
 
         public static TextBlock Inline(string text, double size, Brush brush)

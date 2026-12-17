@@ -204,7 +204,9 @@ For every format:
         public bool StreamRead;           // the output was read as stream-json
         public bool GotResult;            // ... and it ended with a result message
         public bool IsError;
-        public double CostUsd = -1;
+        public double CostUsd = -1;        // as Claude Code reports it: the session's running total
+        public double RequestCostUsd = -1; // what this request alone cost, if known (SessionCosts)
+        public double SessionCostUsd = -1; // what the whole session has cost so far
         public double DurationMs = -1;
         public int Turns = -1;
         public string SessionId;
@@ -539,7 +541,7 @@ For every format:
         {
             var e = new FileEdit();
             e.Kind = kind;
-            e.FullPath = path.Replace('/', '\\');
+            e.FullPath = path.Replace('/', Path.DirectorySeparatorChar);
             e.Before = (before ?? "").Replace("\r\n", "\n");
             e.After = (after ?? "").Replace("\r\n", "\n");
             e.Line = line;
@@ -974,8 +976,12 @@ For every format:
         {
             if (!string.IsNullOrEmpty(folder))
             {
-                string root = folder.Replace('/', '\\').TrimEnd('\\') + "\\";
-                if (path.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return path.Substring(root.Length);
+                char sep = Path.DirectorySeparatorChar;
+                string root = folder.Replace('/', sep).TrimEnd(sep) + sep;
+                if (path.StartsWith(root, sep == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                {
+                    return path.Substring(root.Length);
+                }
             }
             try
             {

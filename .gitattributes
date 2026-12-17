@@ -6,3 +6,7 @@
 *.bat text eol=crlf
 *.cs text eol=crlf
 *.manifest text eol=crlf
+
+# Linux scripts always get LF, or bash can't run them.
+*.sh text eol=lf
+*.svg text eol=lf

@@ -1,0 +1,761 @@
+// ---------------------------------------------------------------------------
+// The floating box: a folder chip, the text field, a "New session" switch,
+// Reply and Send, and a status line. A port of the Windows QuickSendWindow.
+// ---------------------------------------------------------------------------
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Documents;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Primitives.PopupPositioning;
+using Avalonia.Controls.Shapes;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Platform;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+
+namespace ClaudeQuickSend
+{
+    internal sealed class QuickSendWindow : Window
+    {
+        public event Action<Job> SendRequested;
+        public event Action OpenReplyRequested;
+        public event Action Shown;
+
+        // Sizes in pixels at 100% scaling.
+        private const double BoxW = 392, BoxH = 236, Radius = 22;
+        private const double PadSide = GlassSheet.PadSide, PadTop = GlassSheet.PadTop, PadBottom = GlassSheet.PadBottom;
+        private const double WinW = BoxW + 2 * PadSide, WinH = PadTop + BoxH + PadBottom;
+        // Gap between the box and the edge of the screen in the corners.
+        private const double EdgeGap = 20;
+        // Room around the folder menu for its shadow.
+        private const double MenuPad = 18;
+        // How see-through Send is while there's nothing to send.
+        private const double EmptySendOpacity = 0.55;
+
+        private readonly AppState state;
+        private readonly GlassSheet sheet;
+        private IntPtr previousWindow;
+        private string previousHyprlandWindow; // on Hyprland, where X11 can't see Wayland apps
+        private Screen placedScreen;
+        private bool dragging, hiding, shuttingDown;
+        private int visibilityToken;
+
+        private GlassButton folderChip, sendButton;
+        private bool sendLooksEmpty = true;
+        private TextBlock chipName, chipParent;
+        private TextBox input;
+        private TextBlock placeholder;
+        private SolidColorBrush fieldEdge;
+        private ToggleSwitch newSession;
+        private Ellipse statusDot;
+        private TextBlock statusText;
+        private readonly Popup folderMenu = new Popup();
+        private DateTime menuClosedAt;
+
+        public QuickSendWindow(AppState state)
+        {
+            this.state = state;
+            Title = "Quick Send";
+            FloatingWindow.Setup(this, true);
+            Width = WinW;
+            Height = WinH;
+
+            sheet = new GlassSheet(BuildContent(), BoxW, BoxH, Radius);
+            sheet.Glass.PointerPressed += OnGlassPointerPressed;
+            sheet.Root.Children.Add(folderMenu);
+            Content = sheet.Root;
+            UpdateFolderChip();
+
+            folderMenu.IsLightDismissEnabled = true;
+            folderMenu.PlacementTarget = folderChip;
+            folderMenu.PlacementConstraintAdjustment = PopupPositionerConstraintAdjustment.SlideX |
+                                                       PopupPositionerConstraintAdjustment.SlideY;
+            folderMenu.Closed += delegate
+            {
+                menuClosedAt = DateTime.UtcNow;
+                if (IsVisible && !hiding) FocusInput();
+            };
+
+            AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
+            // Closing from the window manager (Alt+F4) hides the box rather
+            // than closing it for good.
+            Closing += (s, e) =>
+            {
+                if (shuttingDown) return;
+                e.Cancel = true;
+                HideAndRestore();
+            };
+            // While you drag the box, keep track of where it is on its display.
+            PositionChanged += delegate
+            {
+                if (dragging) RememberPlace();
+            };
+            PointerMoved += (s, e) => EndDrag(e);
+            PointerEntered += (s, e) => EndDrag(e);
+        }
+
+        public void Shutdown()
+        {
+            shuttingDown = true;
+            CloseFolderMenu();
+            Close();
+        }
+
+        // ---- building the glass -------------------------------------------
+
+        private Control BuildContent()
+        {
+            var g = new Grid();
+            g.Margin = new Thickness(16, 14, 16, 11);
+            foreach (double h in new double[] { 32, 10, -1, 12, 34, 9, 18 })
+            {
+                g.RowDefinitions.Add(new RowDefinition(h < 0 ? new GridLength(1, GridUnitType.Star) : new GridLength(h)));
+            }
+
+            // Row 0: folder chip and hide button
+            var top = new Grid();
+            top.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+            top.ColumnDefinitions.Add(new ColumnDefinition(6, GridUnitType.Pixel));
+            top.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+            folderChip = BuildFolderChip();
+            top.Children.Add(folderChip);
+            var hide = new GlassButton(Look.Glyph(Icons.Close, 11, Look.Fg2), 32, 32, ButtonLook.Plain);
+            hide.ToolTipText = "Hide (Esc)";
+            hide.Click += HideAndRestore;
+            Grid.SetColumn(hide, 2);
+            top.Children.Add(hide);
+            g.Children.Add(top);
+
+            // Row 2: the text field
+            Control field = BuildField();
+            Grid.SetRow(field, 2);
+            g.Children.Add(field);
+
+            // Row 4: new-session switch, Reply and Send
+            var bar = new Grid();
+            bar.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+            bar.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+            bar.ColumnDefinitions.Add(new ColumnDefinition(8, GridUnitType.Pixel));
+            bar.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+            newSession = new ToggleSwitch("New session");
+            newSession.HorizontalAlignment = HorizontalAlignment.Left;
+            newSession.VerticalAlignment = VerticalAlignment.Center;
+            newSession.Margin = new Thickness(2, 0, 0, 0);
+            ToolTip.SetTip(newSession, "Send this one without --continue, so Claude starts with a fresh context.\n" +
+                                       "Cheaper once a session has got long. Switches itself off after sending.");
+            bar.Children.Add(newSession);
+
+            var reply = new GlassButton(Look.IconText(Icons.Chat, "Reply", Look.Fg2, Look.Fg, false), 86, 34, ButtonLook.Bead);
+            reply.ToolTipText = "Show Claude's last reply: its summary, the before and after of each edit, and the log.";
+            reply.Click += delegate
+            {
+                Action handler = OpenReplyRequested;
+                if (handler != null) handler();
+            };
+            Grid.SetColumn(reply, 1);
+            bar.Children.Add(reply);
+
+            sendButton = new GlassButton(Look.IconText(Icons.Send, "Send", Look.Fg, Look.Fg, true), 100, 34, ButtonLook.Accent);
+            sendButton.ToolTipText = "Send (Enter)";
+            sendButton.Click += SendNow;
+            sendButton.Opacity = EmptySendOpacity; // lights up once there's something to send
+            Grid.SetColumn(sendButton, 3);
+            bar.Children.Add(sendButton);
+            Grid.SetRow(bar, 4);
+            g.Children.Add(bar);
+
+            // Row 6: status line
+            var status = new StackPanel();
+            status.Orientation = Orientation.Horizontal;
+            status.VerticalAlignment = VerticalAlignment.Center;
+            status.Margin = new Thickness(4, 0, 0, 0);
+            statusDot = new Ellipse();
+            statusDot.Width = 6;
+            statusDot.Height = 6;
+            statusDot.Fill = Look.Fg3;
+            statusDot.VerticalAlignment = VerticalAlignment.Center;
+            statusDot.Margin = new Thickness(0, 1, 8, 0);
+            statusText = Look.Label("Ready", 12, FontWeight.Normal, Look.Fg2);
+            statusText.MaxWidth = BoxW - 60;
+            status.Children.Add(statusDot);
+            status.Children.Add(statusText);
+            Grid.SetRow(status, 6);
+            g.Children.Add(status);
+
+            return g;
+        }
+
+        private GlassButton BuildFolderChip()
+        {
+            var content = new Grid();
+            content.Margin = new Thickness(12, 0, 12, 0);
+            content.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+            content.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+            content.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+            content.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+
+            Icon icon = Look.Glyph(Icons.Folder, 15, Look.Accent);
+            content.Children.Add(icon);
+
+            chipName = Look.Label("", 13, FontWeight.SemiBold, Look.Fg);
+            chipName.Margin = new Thickness(9, 0, 0, 1);
+            chipName.MaxWidth = 170;
+            Grid.SetColumn(chipName, 1);
+            content.Children.Add(chipName);
+
+            chipParent = Look.Label("", 12, FontWeight.Normal, Look.Fg3);
+            chipParent.Margin = new Thickness(8, 0, 8, 1);
+            Grid.SetColumn(chipParent, 2);
+            content.Children.Add(chipParent);
+
+            Icon caret = Look.Glyph(Icons.Chevron, 11, Look.Fg2);
+            caret.Margin = new Thickness(0, 1, 0, 0);
+            Grid.SetColumn(caret, 3);
+            content.Children.Add(caret);
+
+            var chip = new GlassButton(content, double.NaN, 32, ButtonLook.Bead);
+            chip.HorizontalAlignment = HorizontalAlignment.Stretch;
+            chip.ToolTipText = "Folder Claude works in. Click to switch or choose another.";
+            chip.Click += ShowFolderMenu;
+            return chip;
+        }
+
+        private Control BuildField()
+        {
+            fieldEdge = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255));
+            var field = new Border();
+            field.CornerRadius = new CornerRadius(14);
+            field.Background = Look.Well;
+            field.BorderBrush = fieldEdge;
+            field.BorderThickness = new Thickness(1);
+            field.Cursor = Look.IBeam;
+            // A click in the field's padding goes to the text, not to dragging.
+            field.PointerPressed += (s, e) =>
+            {
+                e.Handled = true;
+                FocusInput();
+            };
+
+            var inner = new Grid();
+            inner.Margin = new Thickness(12, 9, 12, 9);
+
+            input = new TextBox();
+            input.Classes.Add("bare");
+            input.Background = Brushes.Transparent;
+            input.BorderThickness = new Thickness(0);
+            input.Padding = new Thickness(0);
+            input.MinHeight = 0;
+            input.Foreground = Look.Fg;
+            input.CaretBrush = Look.Fg;
+            input.SelectionBrush = new SolidColorBrush(Color.FromArgb(128, 217, 119, 87));
+            input.SelectionForegroundBrush = Look.Fg;
+            input.FontFamily = Look.TextFont;
+            input.FontSize = 14;
+            input.TextWrapping = TextWrapping.Wrap;
+            input.AcceptsReturn = true;   // Shift+Enter; plain Enter sends (see OnInputKeyDown)
+            input.AcceptsTab = false;
+            input.VerticalContentAlignment = VerticalAlignment.Top;
+            ScrollViewer.SetVerticalScrollBarVisibility(input, ScrollBarVisibility.Hidden);
+            input.TextChanged += delegate
+            {
+                string text = input.Text ?? "";
+                bool empty = text.Trim().Length == 0;
+                placeholder.IsVisible = text.Length == 0;
+                if (sendButton != null && empty != sendLooksEmpty)
+                {
+                    sendLooksEmpty = empty;
+                    Anim.Opacity(sendButton, empty ? EmptySendOpacity : 1, 180, Anim.EaseOut);
+                }
+            };
+            input.GotFocus += delegate { Anim.Tint(fieldEdge, Color.FromArgb(200, 217, 119, 87), 160); };
+            input.LostFocus += delegate { Anim.Tint(fieldEdge, Color.FromArgb(40, 255, 255, 255), 220); };
+            input.AddHandler(KeyDownEvent, OnInputKeyDown, RoutingStrategies.Tunnel);
+
+            placeholder = new TextBlock();
+            placeholder.IsHitTestVisible = false;
+            placeholder.TextWrapping = TextWrapping.Wrap;
+            placeholder.FontFamily = Look.TextFont;
+            placeholder.Margin = new Thickness(1, 0, 0, 0);
+            var hint = new Run("Tell Claude what to change");
+            hint.FontSize = 14;
+            hint.Foreground = Look.Fg3;
+            var keys = new Run("Enter sends · Shift+Enter adds a line · Esc hides");
+            keys.FontSize = 11.5;
+            keys.Foreground = Look.Fg3;
+            placeholder.Inlines.Add(hint);
+            placeholder.Inlines.Add(new LineBreak());
+            placeholder.Inlines.Add(keys);
+
+            inner.Children.Add(placeholder);
+            inner.Children.Add(input);
+            field.Child = inner;
+            return field;
+        }
+
+        private void FocusInput()
+        {
+            input.Focus();
+            input.CaretIndex = (input.Text ?? "").Length;
+            // Again once the window has the keyboard, which can come a moment
+            // after it's shown.
+            Dispatcher.UIThread.Post(delegate
+            {
+                if (!IsVisible || hiding) return;
+                input.Focus();
+            }, DispatcherPriority.Input);
+        }
+
+        // ---- showing, hiding and where the box goes -----------------------
+
+        public void ToggleVisible()
+        {
+            bool shown = IsVisible && !hiding;
+            if (shown && IsActive)
+            {
+                HideAndRestore();
+                return;
+            }
+            Present(Desk.ActiveScreen(this, placedScreen), shown);
+        }
+
+        // Opens the box (or brings it forward) without ever hiding it.
+        public void ShowBox()
+        {
+            bool shown = IsVisible && !hiding;
+            Present(Desk.ActiveScreen(this, placedScreen), shown);
+        }
+
+        private void Present(Screen screen, bool shown)
+        {
+            IntPtr foreign = Desk.ForeignActiveWindow();
+            if (foreign != IntPtr.Zero) previousWindow = foreign;
+            if (Hyprland.IsRunning)
+            {
+                string address = Hyprland.ForeignActiveWindow();
+                if (address != null) previousHyprlandWindow = address;
+            }
+
+            // Open on the display you're working on: the one with the window you
+            // were in, or the mouse if there isn't one.
+            if (!shown || !SameScreen(screen, placedScreen)) PlaceOn(screen);
+            visibilityToken++;
+            hiding = false;
+            if (!IsVisible)
+            {
+                Opacity = 0;
+                Show();
+                PlaceOn(screen); // again, now that the window is mapped
+            }
+            Activate();
+            Desk.Raise(this);
+            FocusInput();
+            if (!shown)
+            {
+                sheet.PlayShow(this, 0.94);
+                Action handler = Shown;
+                if (handler != null) handler();
+            }
+        }
+
+        // Opens the box to answer a reply from the given folder, switching to
+        // that folder if another one is chosen.
+        public void ShowFor(string folder)
+        {
+            if (!string.IsNullOrEmpty(folder) && Directory.Exists(folder) && !Paths.SameFolder(folder, state.CurrentFolder))
+            {
+                UseFolder(folder);
+            }
+            ShowBox();
+        }
+
+        public bool IsShowing
+        {
+            get { return IsVisible && !hiding; }
+        }
+
+        // Where the glass is on screen, in pixels, while the box is showing.
+        public bool TryGetGlassRect(out PixelRect rect)
+        {
+            rect = default(PixelRect);
+            if (!IsVisible || hiding) return false;
+            double s = Scale();
+            rect = new PixelRect(Position.X + Px(PadSide, s), Position.Y + Px(PadTop, s), Px(BoxW, s), Px(BoxH, s));
+            return true;
+        }
+
+        public Screen PlacedScreen
+        {
+            get { return placedScreen; }
+        }
+
+        public void HideAndRestore()
+        {
+            if (!IsVisible || hiding) return;
+            CloseFolderMenu();
+            RememberPlace();
+            state.Save();
+            hiding = true;
+            int token = ++visibilityToken;
+            if (previousHyprlandWindow != null) Hyprland.Focus(previousHyprlandWindow);
+            else Desk.Restore(previousWindow);
+            sheet.PlayHide(this, 110, delegate
+            {
+                if (token != visibilityToken) return; // shown again meanwhile
+                Hide();
+                hiding = false;
+            });
+        }
+
+        public void SaveState()
+        {
+            RememberPlace();
+            state.Save();
+        }
+
+        private double Scale()
+        {
+            if (placedScreen != null) return placedScreen.Scaling;
+            return DesktopScaling > 0 ? DesktopScaling : 1;
+        }
+
+        private static int Px(double dips, double scale)
+        {
+            return FloatingWindow.Px(dips, scale);
+        }
+
+        private static bool SameScreen(Screen a, Screen b)
+        {
+            return a != null && b != null && a.Bounds == b.Bounds;
+        }
+
+        // Puts the box on the given display, at the remembered spot.
+        private void PlaceOn(Screen screen)
+        {
+            if (screen == null) return;
+            double s = screen.Scaling;
+            PixelRect work = screen.WorkingArea;
+            int gap = Px(EdgeGap, s);
+            int freeX = Math.Max(0, work.Width - Px(BoxW, s) - 2 * gap);
+            int freeY = Math.Max(0, work.Height - Px(BoxH, s) - 2 * gap);
+            int boxX = work.X + gap + (int)Math.Round(state.PlaceX * freeX);
+            int boxY = work.Y + gap + (int)Math.Round(state.PlaceY * freeY);
+            Position = new PixelPoint(boxX - Px(PadSide, s), boxY - Px(PadTop, s));
+            placedScreen = screen;
+        }
+
+        // Remembers where the box is on its display, as fractions, so it goes
+        // to the same spot on whichever display it opens on next.
+        private void RememberPlace()
+        {
+            if (!IsVisible || Screens == null) return;
+            double s = Scale();
+            var centre = new PixelPoint(Position.X + Px(WinW / 2, s), Position.Y + Px(PadTop + BoxH / 2, s));
+            Screen screen = Screens.ScreenFromPoint(centre) ?? placedScreen;
+            if (screen == null) return;
+            s = screen.Scaling;
+            PixelRect work = screen.WorkingArea;
+            int gap = Px(EdgeGap, s);
+            int freeX = work.Width - Px(BoxW, s) - 2 * gap;
+            int freeY = work.Height - Px(BoxH, s) - 2 * gap;
+            int boxX = Position.X + Px(PadSide, s);
+            int boxY = Position.Y + Px(PadTop, s);
+            state.PlaceX = freeX > 0 ? AppState.Clamp01((boxX - work.X - gap) / (double)freeX) : 0.5;
+            state.PlaceY = freeY > 0 ? AppState.Clamp01((boxY - work.Y - gap) / (double)freeY) : 0.5;
+            placedScreen = screen;
+        }
+
+        private void OnGlassPointerPressed(object sender, PointerPressedEventArgs e)
+        {
+            if (e.Handled || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+            CloseFolderMenu();
+            dragging = true;
+            BeginMoveDrag(e);
+        }
+
+        // The window manager moves the box while you drag it and tells us
+        // nothing when you let go; the next pointer event without a button
+        // held means the drag is over.
+        private void EndDrag(PointerEventArgs e)
+        {
+            if (!dragging) return;
+            PointerPointProperties p = e.GetCurrentPoint(this).Properties;
+            if (p.IsLeftButtonPressed) return;
+            dragging = false;
+            RememberPlace();
+            state.Save();
+            FocusInput();
+        }
+
+        // ---- keys and sending ---------------------------------------------
+
+        private void OnPreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                if (folderMenu.IsOpen) CloseFolderMenu();
+                else HideAndRestore();
+            }
+        }
+
+        private void OnInputKeyDown(object sender, KeyEventArgs e)
+        {
+            if ((e.Key == Key.Enter || e.Key == Key.Return) && (e.KeyModifiers & KeyModifiers.Shift) == 0)
+            {
+                e.Handled = true;
+                SendNow();
+            }
+        }
+
+        private void SendNow()
+        {
+            string text = (input.Text ?? "").Trim();
+            if (text.Length == 0)
+            {
+                FocusInput();
+                return;
+            }
+            string folder = state.CurrentFolder;
+            if (folder == null || !Directory.Exists(folder))
+            {
+                SetStatus(folder == null ? "Choose a folder first." : "That folder no longer exists. Choose another.", false, true);
+                ShowFolderMenu();
+                return;
+            }
+
+            var job = new Job();
+            job.Folder = folder;
+            job.Text = text;
+            job.Continue = !newSession.IsOn;
+            newSession.IsOn = false;
+            input.Text = "";
+
+            Action<Job> handler = SendRequested;
+            if (handler != null) handler(job);
+
+            if (Settings.HideAfterSend)
+            {
+                HideAndRestore();
+            }
+            else
+            {
+                FocusInput();
+            }
+        }
+
+        public void SetStatus(string text, bool busy, bool error)
+        {
+            statusText.Text = text;
+            statusText.Foreground = error ? Look.ErrorText : busy ? Look.Fg : Look.Fg2;
+            statusDot.Fill = error ? Look.ErrorText : busy ? Look.Accent : Look.Fg3;
+            if (busy) Anim.Pulse(statusDot, 0.25, 750);
+            else Anim.StopPulse(statusDot);
+        }
+
+        // ---- folders ------------------------------------------------------
+
+        private void UpdateFolderChip()
+        {
+            string folder = state.CurrentFolder;
+            if (string.IsNullOrEmpty(folder))
+            {
+                chipName.Text = "Choose a folder";
+                chipName.Foreground = Look.Fg2;
+                chipParent.Text = "";
+            }
+            else
+            {
+                chipName.Text = Paths.FolderName(folder);
+                chipName.Foreground = Look.Fg;
+                chipParent.Text = Paths.ShortParent(folder, 2);
+            }
+        }
+
+        private void ShowFolderMenu()
+        {
+            if (state.Recent.Count == 0)
+            {
+                BrowseForFolder();
+                return;
+            }
+            // The click that closed the menu also lands on the chip: don't reopen.
+            if (folderMenu.IsOpen || (DateTime.UtcNow - menuClosedAt).TotalMilliseconds < 250) return;
+
+            double width = folderChip.Bounds.Width;
+            Control content = BuildFolderMenu(width);
+            content.Measure(new Size(width + 2 * MenuPad, double.PositiveInfinity));
+            double height = content.DesiredSize.Height;
+
+            // Below the chip if there's room on this display, otherwise above it.
+            bool below = true;
+            Screen screen = Screens != null ? Screens.ScreenFromWindow(this) ?? placedScreen : placedScreen;
+            PixelPoint? chipBottom = folderChip.PointToScreen(new Point(0, folderChip.Bounds.Height));
+            if (screen != null && chipBottom.HasValue)
+            {
+                below = chipBottom.Value.Y + (height - MenuPad) * screen.Scaling < screen.WorkingArea.Bottom;
+            }
+
+            // The menu is as wide as the chip plus its shadow room, centred on
+            // it, so its glass lines up with the chip's edges.
+            folderMenu.Placement = below ? PlacementMode.Bottom : PlacementMode.Top;
+            folderMenu.HorizontalOffset = 0;
+            folderMenu.VerticalOffset = below ? 2 : MenuPad + 8 - 6;
+            folderMenu.Child = content;
+            folderMenu.IsOpen = true;
+        }
+
+        private void CloseFolderMenu()
+        {
+            if (folderMenu.IsOpen) folderMenu.IsOpen = false;
+        }
+
+        // A small sheet of the same glass, listing recent folders.
+        private Control BuildFolderMenu(double width)
+        {
+            var outer = new Grid();
+            outer.Width = width + 2 * MenuPad;
+
+            var panel = new Grid();
+            panel.Margin = new Thickness(MenuPad, 4, MenuPad, MenuPad + 8);
+
+            var shadow = new Border();
+            shadow.CornerRadius = new CornerRadius(16);
+            shadow.Margin = new Thickness(2);
+            shadow.Background = Brushes.Black;
+            shadow.BoxShadow = Look.Shadow(8, 26, Colors.Black, 0.45);
+            panel.Children.Add(shadow);
+
+            var face = new Border();
+            face.CornerRadius = new CornerRadius(16);
+            face.Background = Look.Smoked;
+            var sheen = new Border();
+            sheen.CornerRadius = new CornerRadius(16);
+            sheen.Background = Look.Sheen();
+            var rim = new Border();
+            rim.CornerRadius = new CornerRadius(16);
+            rim.BorderThickness = new Thickness(1);
+            rim.BorderBrush = Look.OuterRim();
+            face.Child = sheen;
+            sheen.Child = rim;
+
+            var list = new StackPanel();
+            list.Margin = new Thickness(5);
+            foreach (string recent in state.Recent)
+            {
+                string folder = recent;
+                bool current = Paths.SameFolder(folder, state.CurrentFolder);
+                list.Children.Add(MenuRow(current ? Icons.Check : null, Look.Accent,
+                    Paths.FolderName(folder), Paths.ShortParent(folder, 3), delegate { UseFolder(folder); }));
+            }
+            var divider = new Border();
+            divider.Height = 1;
+            divider.Background = Look.Divider;
+            divider.Margin = new Thickness(10, 4, 10, 4);
+            list.Children.Add(divider);
+            list.Children.Add(MenuRow(Icons.FolderOpen, Look.Fg2, "Choose another folder…", null, BrowseForFolder));
+            rim.Child = list;
+
+            panel.Children.Add(face);
+            outer.Children.Add(panel);
+            return outer;
+        }
+
+        private Border MenuRow(string icon, IBrush iconBrush, string title, string detail, Action action)
+        {
+            var hover = new SolidColorBrush(Color.FromArgb(0, 255, 255, 255));
+            var row = new Border();
+            row.CornerRadius = new CornerRadius(11);
+            row.Background = hover;
+            row.Padding = new Thickness(8, 6, 12, 7);
+            row.Cursor = Look.Hand;
+
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition(26, GridUnitType.Pixel));
+            g.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+            if (icon != null)
+            {
+                Icon glyph = Look.Glyph(icon, 13, iconBrush);
+                glyph.HorizontalAlignment = HorizontalAlignment.Left;
+                glyph.Margin = new Thickness(2, 0, 0, 0);
+                g.Children.Add(glyph);
+            }
+
+            var text = new StackPanel();
+            text.VerticalAlignment = VerticalAlignment.Center;
+            text.Children.Add(Look.Label(title, 13, FontWeight.SemiBold, Look.Fg));
+            if (!string.IsNullOrEmpty(detail))
+            {
+                TextBlock sub = Look.Label(detail, 11.5, FontWeight.Normal, Look.Fg3);
+                sub.Margin = new Thickness(0, 1, 0, 0);
+                text.Children.Add(sub);
+            }
+            Grid.SetColumn(text, 1);
+            g.Children.Add(text);
+            row.Child = g;
+
+            row.PointerEntered += delegate { Anim.Tint(hover, Color.FromArgb(32, 255, 255, 255), 120); };
+            row.PointerExited += delegate { Anim.Tint(hover, Color.FromArgb(0, 255, 255, 255), 180); };
+            row.PointerPressed += (s, e) => { e.Handled = true; };
+            row.PointerReleased += (s, e) =>
+            {
+                e.Handled = true;
+                CloseFolderMenu();
+                Dispatcher.UIThread.Post(action);
+            };
+            return row;
+        }
+
+        private async void BrowseForFolder()
+        {
+            string start = state.CurrentFolder;
+            if (start == null || !Directory.Exists(start))
+            {
+                start = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                if (!Directory.Exists(start)) start = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            }
+            string chosen = null;
+            try
+            {
+                var options = new FolderPickerOpenOptions();
+                options.Title = "Choose the folder with your document";
+                options.AllowMultiple = false;
+                options.SuggestedStartLocation = await StorageProvider.TryGetFolderFromPathAsync(start);
+                // The dialog belongs to the box, but some window managers still
+                // keep an always-on-top window above it.
+                Topmost = false;
+                IReadOnlyList<IStorageFolder> picked = await StorageProvider.OpenFolderPickerAsync(options);
+                if (picked != null && picked.Count > 0) chosen = picked[0].TryGetLocalPath();
+            }
+            catch (Exception ex)
+            {
+                Program.Log(ex);
+                SetStatus("Couldn't open the folder chooser.", false, true);
+            }
+            finally
+            {
+                Topmost = true;
+            }
+            if (chosen != null && Directory.Exists(chosen)) UseFolder(chosen);
+            if (IsVisible && !hiding)
+            {
+                Activate();
+                FocusInput();
+            }
+        }
+
+        private void UseFolder(string folder)
+        {
+            state.UseFolder(folder);
+            UpdateFolderChip();
+            SetStatus("Folder: " + folder, false, false);
+            if (IsVisible) FocusInput();
+        }
+    }
+}

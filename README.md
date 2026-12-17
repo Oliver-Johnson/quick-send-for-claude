@@ -10,14 +10,24 @@ When Claude finishes, a bubble gives the result in one line, and the panel behin
 
 It was made for writing LaTeX documents: replies show exactly what changed, with the maths typeset, and Claude can run the LaTeX tools without asking. It works in any folder, though.
 
+It runs on Windows and Linux. The [Linux section](#linux) covers what's different there.
+
 This is an independent project. It isn't made by or affiliated with Anthropic; it runs your own copy of Claude Code.
 
 ## What you need
 
+These are for Windows; for Linux, see [Linux](#linux).
+
 - Windows 10 or 11. The .NET Framework 4.8 it uses is part of Windows.
 - Claude Code, signed in to your Claude account. Either install it on its own, or use the copy that comes with the Claude desktop app. Runs count toward your normal plan usage.
 
-## Build
+## Install on Windows
+
+Download `ClaudeQuickSend.exe` from the [latest release](https://github.com/Oliver-Johnson/quick-send-for-claude/releases/latest) and put it in a folder where it can stay, such as `C:\Tools\QuickSend`. Double-click it, and an orange icon appears in the system tray (it may be under the ^ arrow).
+
+The exe isn't code-signed, so the first time you run it Windows may say "Windows protected your PC". Choose **More info**, then **Run anyway**.
+
+To build it yourself instead:
 
 1. Download this repository: **Code → Download ZIP** on GitHub, then extract it to a folder such as `C:\Tools\QuickSend`. Or clone it with git.
 2. Double-click `build.bat`. It uses the C# compiler built into Windows, so there's nothing to install. If Windows warns that the file came from the internet, choose **Run** (or, before extracting, right-click the ZIP, choose **Properties** and tick **Unblock**).
@@ -52,7 +62,7 @@ If you install Claude Code separately, `claude auth login` does the same job, an
 - If a folder has no Claude Code session yet, the first instruction starts one automatically.
 - `--continue` picks up the most recent session in that folder, including one you started yourself in a terminal there. Don't send from the box while you're also chatting to that same session in a terminal.
 
-To start the app automatically, right-click the tray icon and tick **Start with Windows**.
+To start the app automatically, right-click the tray icon and tick **Start with Windows** (**Start at login** on Linux).
 
 ## Claude's replies
 
@@ -93,11 +103,11 @@ If Claude tried something it isn't allowed to (say, running `python`), the panel
 
 The panel's buttons are **Copy** (the reply as text, Ctrl+C), **Open log** and **New message** (Ctrl+N), which closes the panel and opens the box in the same folder. Esc closes the panel and puts you back where you were.
 
-How Claude is told about the formats: the app adds instructions to Claude Code's system prompt (`--append-system-prompt-file`). They're in `ReplyFormats.Prompt` in `Replies.cs`, and each run writes them to `%APPDATA%\ClaudeQuickSend\reply-formats.md`. If an older Claude Code doesn't support this, the app drops back to the plain reply.
+How Claude is told about the formats: the app adds instructions to Claude Code's system prompt (`--append-system-prompt-file`). They're in `ReplyFormats.Prompt` in `Replies.cs`, and each run writes them to `reply-formats.md` in the app's folder (`%APPDATA%\ClaudeQuickSend` on Windows, `~/.config/ClaudeQuickSend` on Linux). If an older Claude Code doesn't support this, the app drops back to the plain reply.
 
 ## What Claude is allowed to do
 
-File edits are accepted without asking (`--permission-mode acceptEdits`). On top of that, Claude can read and search files and run the LaTeX tools: latexmk, pdflatex, xelatex, lualatex, bibtex and biber. Anything else is refused. The reply panel then has an **Allow** button, which adds a rule to `%APPDATA%\ClaudeQuickSend\allowed-tools.txt`; the app reads it on every run, so there's nothing to rebuild. **Allowed tools…** in the tray menu opens that file, and deleting a line takes a rule back. `Bash(python:*)` lets Claude run any command starting with `python`, so allow only what you're happy for it to run without asking. Since nothing asks before editing, it's worth keeping each document folder in git so you can undo a change you don't like.
+File edits are accepted without asking (`--permission-mode acceptEdits`). On top of that, Claude can read and search files and run the LaTeX tools: latexmk, pdflatex, xelatex, lualatex, bibtex and biber. Anything else is refused. The reply panel then has an **Allow** button, which adds a rule to `allowed-tools.txt` in the app's folder; the app reads it on every run, so there's nothing to rebuild. **Allowed tools…** in the tray menu opens that file, and deleting a line takes a rule back. `Bash(python:*)` lets Claude run any command starting with `python`, so allow only what you're happy for it to run without asking. Since nothing asks before editing, it's worth keeping each document folder in git so you can undo a change you don't like.
 
 ## Live PDF preview
 
@@ -107,11 +117,11 @@ In the document folder, run:
 latexmk -pvc -pdf main.tex
 ```
 
-Open the PDF in SumatraPDF, which reloads the file when it changes. Each edit then appears in the document you're reading.
+Open the PDF in a viewer that reloads the file when it changes: SumatraPDF on Windows, or Evince, Okular or Zathura on Linux. Each edit then appears in the document you're reading.
 
 ## Tweaks
 
-The `Settings` section at the top of `ClaudeQuickSend.cs` controls:
+The `Settings` section at the top of `ClaudeQuickSend.cs` (`linux/Program.cs` on Linux) controls:
 - the shortcut
 - where Claude Code is (`ClaudePath`, empty means find it automatically)
 - the allowed tools (rules added with the Allow button go in `allowed-tools.txt` instead)
@@ -122,18 +132,79 @@ The `Settings` section at the top of `ClaudeQuickSend.cs` controls:
 
 To change how Claude is told to reply, edit `ReplyFormats.Prompt` in `Replies.cs`. Rebuild after changing anything.
 
-Logs and remembered folders are kept in `%APPDATA%\ClaudeQuickSend`. If the box itself ever misbehaves, `errors.log` in the same folder records what went wrong.
+Logs and remembered folders are kept in `%APPDATA%\ClaudeQuickSend` (`~/.config/ClaudeQuickSend` on Linux). Each log gives what that request cost and what its session has cost so far, both estimated at API prices; `session-costs.txt` keeps the running totals this needs. If the box itself ever misbehaves, `errors.log` in the same folder records what went wrong.
 
 The box is drawn with WPF as smoked glass with a bright rim and springy buttons. It's all built in code (no XAML), so `build.bat` still needs nothing installed.
 
 ## If something goes wrong
 
-- **"Claude Code not found":** there's no Claude Code on PATH, in the usual install folders or in the desktop app. Set `ClaudePath` to the full path of `claude.exe` and rebuild. The log's `Claude:` line shows which copy each run used.
+- **"Claude Code not found":** there's no Claude Code on PATH, in the usual install folders or in the desktop app. Set `ClaudePath` to the full path of `claude.exe` and rebuild. (On Linux, set `QUICK_SEND_CLAUDE` instead: see [Linux](#linux).) The log's `Claude:` line shows which copy each run used.
 - **"Sign in to Claude Code":** run the `auth login` command shown in the log, then send again.
-- **"Shortcut unavailable":** another app already uses Ctrl+Alt+Q. (Ctrl+Alt+Space is taken by the Claude desktop app.) Change `HotkeyKey`/`HotkeyModifiers` and `HotkeyLabel` in Settings, then rebuild.
+- **"Shortcut unavailable":** another app already uses Ctrl+Alt+Q. On Linux, see [The shortcut](#the-shortcut). (Ctrl+Alt+Space is taken by the Claude desktop app.) Change `HotkeyKey`/`HotkeyModifiers` and `HotkeyLabel` in Settings, then rebuild.
 - **Anything else:** open the log. The "Errors" section usually says what happened.
 
 The bubble also appears when a run fails, with **Read more** opening the log.
+
+## Linux
+
+The Linux version is the same app: the same box, bubble and panel, the same reply formats, and the same allow-list. It runs on 64-bit computers (x64 and arm64), on X11 and Wayland desktops such as GNOME, KDE Plasma, Cinnamon and XFCE.
+
+### What you need
+
+- Claude Code, installed and signed in (`claude auth login` in a terminal). Runs count toward your normal plan usage.
+- For typeset maths, an OpenType maths font. If you have TeX Live, there's nothing to do: the app uses its Latin Modern Math. Otherwise install one from your distribution, for example `fonts-lmodern` (Debian, Ubuntu), `texlive-lm-math` (Fedora) or `otf-latinmodern-math` (Arch). STIX Two Math is used first if it's installed.
+
+### Install
+
+Download `claude-quick-send-linux-x64.tar.gz` from the [latest release](https://github.com/Oliver-Johnson/quick-send-for-claude/releases/latest) (`linux-arm64` for ARM computers), then:
+
+```sh
+tar -xzf claude-quick-send-linux-x64.tar.gz
+cd claude-quick-send-linux-x64
+./install.sh
+```
+
+The download includes everything it needs, .NET too. `install.sh` installs it for you alone, without `sudo`: the program goes in `~/.local/share/claude-quick-send`, with the command `claude-quick-send`, a launcher in your applications menu and its icon. To remove it all again, run `~/.local/share/claude-quick-send/install.sh --uninstall`. Your settings and logs stay in `~/.config/ClaudeQuickSend`.
+
+To build it yourself instead, install the .NET 10 SDK (`sudo apt install dotnet-sdk-10.0`, or see [dot.net](https://dotnet.microsoft.com/download)), then:
+
+```sh
+cd linux
+./build.sh
+dist/linux-x64/install.sh
+```
+
+Start it from your applications menu (**Quick Send for Claude**) or by running `claude-quick-send`. The box opens straight away.
+
+### The shortcut
+
+How **Ctrl+Alt+Q** works depends on the desktop:
+
+- **X11 desktops:** the app listens for it itself, as on Windows.
+- **GNOME on Wayland** (and Ubuntu's desktop): Wayland doesn't let apps listen for keys, so `install.sh` adds **Ctrl+Alt+Q** to GNOME's custom keyboard shortcuts. It runs `claude-quick-send --toggle`, which opens or hides the box. `claude-quick-send --setup-shortcut`, or **Keyboard shortcut…** in the tray menu, adds it later. To leave it out, install with `./install.sh --no-shortcut`.
+- **KDE Plasma and other Wayland desktops:** add the shortcut yourself. In KDE, open System Settings > Keyboard > Shortcuts, choose **Add New > Command or Script**, enter `claude-quick-send --toggle` and give it **Ctrl+Alt+Q**.
+
+Running `claude-quick-send` while it's already running opens the box, so the launcher in your applications menu works too.
+
+### The tray icon
+
+The tray icon uses the StatusNotifierItem standard, which KDE, Cinnamon, XFCE, Budgie and Ubuntu's GNOME show. Plain GNOME (Fedora's, for example) needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/) to show it. Without a tray icon, everything in its menu is also a command, and an action when you right-click the launcher:
+
+| | |
+|---|---|
+| `claude-quick-send --reply` | Show Claude's last reply |
+| `claude-quick-send --logs` | Open the logs folder |
+| `claude-quick-send --allowed-tools` | Open the list of extra allowed tools |
+| `claude-quick-send --quit` | Exit |
+
+### What's different from Windows
+
+- On Wayland, the box opens on the display it was last used on, because Wayland doesn't tell apps which window you're in or where the mouse is. On X11 it follows you, as on Windows.
+- Logs and `allowed-tools.txt` open in your default text editor.
+- To make the box, bubble and panel bigger, choose **Size** in the tray menu (100%, 115%, 130% or 150%), or run `claude-quick-send --size 130`. The app restarts at the new size. It goes on top of your display's own scale.
+- On Hyprland, the app reads each display's scale from Hyprland itself, so it's sharp on scaled displays, and hiding the box gives the keyboard back to the window you were in, even a fullscreen one. To show the box over fullscreen windows, add a window rule that pins it (`pin = true` for the class `claude-quick-send`), and bind a key to `claude-quick-send --toggle`.
+- Three environment variables change things without rebuilding: `QUICK_SEND_CLAUDE` (the full path to `claude`, if the app doesn't find it), `QUICK_SEND_MATH_FONT` (the path to a maths font file to use) and `QUICK_SEND_DATA_DIR` (where settings and logs go). To set one for the launcher, add it to `~/.config/environment.d/quick-send.conf` as `NAME=value` and log in again.
+- "Claude Code not found" on Linux usually means it's installed somewhere the desktop doesn't look, such as through nvm. The app checks `~/.local/bin`, npm, bun, volta, nvm and fnm; if yours is elsewhere, set `QUICK_SEND_CLAUDE`.
 
 ## Feedback and contributing
 

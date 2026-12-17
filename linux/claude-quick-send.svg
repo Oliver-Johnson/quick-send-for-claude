@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- Quick Send's icon: an orange rounded square with a glassy rim and a
+       white "send" arrow, the same as the tray icon. -->
+  <defs>
+    <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F09676"/>
+      <stop offset="1" stop-color="#C46244"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#fill)" stroke="#FFFFFF" stroke-opacity="0.67" stroke-width="3"/>
+  <path d="M17.9 16 L50.6 32 L17.9 48 L25 32 Z" fill="#FFFFFF"/>
+</svg>

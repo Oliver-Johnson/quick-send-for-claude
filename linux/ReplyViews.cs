@@ -218,31 +218,14 @@ namespace ClaudeQuickSend
 
         private readonly Reply reply;
         private readonly DispatcherTimer timer = new DispatcherTimer();
-        private GlassButton readMore;     // a question's way to the panel, shown only when needed
 
         public ReplyBubble(Reply reply, IReplyHost host) : base(true, host)
         {
             this.reply = reply;
             Title = "Claude's reply";
 
-            Control content = Build();
+            Control content = Build(CutsQuestionShort());
             content.Measure(new Size(W, double.PositiveInfinity));
-            // A question the bubble had to cut short gets a button to the
-            // panel, which shows all of it.
-            if (readMore != null)
-            {
-                content.Arrange(new Rect(0, 0, W, content.DesiredSize.Height));
-                if (reply.Options.Count > MaxOptions || Views.CutShort(content))
-                {
-                    readMore.IsVisible = true;
-                    // Not in a window yet, so the change doesn't reach the
-                    // controls around the button by itself.
-                    var bar = readMore.Parent as Layoutable;
-                    if (bar != null) bar.InvalidateMeasure();
-                    content.InvalidateMeasure();
-                    content.Measure(new Size(W, double.PositiveInfinity));
-                }
-            }
             SetGlass(content, W, Math.Ceiling(content.DesiredSize.Height), Radius);
 
             bool waits = reply.Format == ReplyFormat.Question && reply.Options.Count > 0;
@@ -314,7 +297,21 @@ namespace ClaudeQuickSend
             MoveGlass(x, y);
         }
 
-        private Control Build()
+        // Whether the bubble has to cut a question short, so it needs a button
+        // to the panel, which shows all of it. A copy of the bubble is laid
+        // out to find out, so the bubble itself is built once, with the
+        // button or without it.
+        private bool CutsQuestionShort()
+        {
+            if (reply.RunFailed || reply.Format != ReplyFormat.Question) return false;
+            if (reply.Options.Count > MaxOptions) return true;
+            Control trial = Build(false);
+            trial.Measure(new Size(W, double.PositiveInfinity));
+            trial.Arrange(new Rect(0, 0, W, trial.DesiredSize.Height));
+            return Views.CutShort(trial);
+        }
+
+        private Control Build(bool readMore)
         {
             var stack = new StackPanel();
             stack.Margin = new Thickness(16, 12, 10, 14);
@@ -364,7 +361,7 @@ namespace ClaudeQuickSend
             bar.Orientation = Orientation.Horizontal;
             bar.HorizontalAlignment = HorizontalAlignment.Right;
             bar.Margin = new Thickness(0, 12, 4, 0);
-            AddButtons(bar);
+            AddButtons(bar, readMore);
             stack.Children.Add(bar);
             return stack;
         }
@@ -386,7 +383,7 @@ namespace ClaudeQuickSend
             stack.Children.Add(list);
         }
 
-        private void AddButtons(Panel bar)
+        private void AddButtons(Panel bar, bool readMore)
         {
             Action openLog = delegate
             {
@@ -403,9 +400,10 @@ namespace ClaudeQuickSend
             {
                 case ReplyFormat.Question:
                     bar.Children.Add(Views.Button(Icons.Document, "Log", false, "Open the log", openLog));
-                    readMore = Views.Button(Icons.Read, "Read more", false, "See the whole question", openPanel);
-                    readMore.IsVisible = false;
-                    bar.Children.Add(readMore);
+                    if (readMore)
+                    {
+                        bar.Children.Add(Views.Button(Icons.Read, "Read more", false, "See the whole question", openPanel));
+                    }
                     bar.Children.Add(Views.Button(Icons.Reply, "Reply…", true, "Write your own answer in the box",
                         delegate
                         {

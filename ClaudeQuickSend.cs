@@ -110,11 +110,16 @@ namespace ClaudeQuickSend
 
     internal static class Program
     {
+        private const string RestartMutexName = "ClaudeQuickSend_Restarting";
+        private const string InstanceMutexName = "ClaudeQuickSend_SingleInstance";
+
         [STAThread]
         private static void Main(string[] args)
         {
+            if (AppDataRedirected() && RestartThroughExplorer()) return;
+
             bool createdNew;
-            using (var mutex = new Mutex(true, "ClaudeQuickSend_SingleInstance", out createdNew))
+            using (var mutex = new Mutex(true, InstanceMutexName, out createdNew))
             {
                 if (!createdNew)
                 {
@@ -139,6 +144,78 @@ namespace ClaudeQuickSend
                 app.Run();
                 if (tray != null) tray.Dispose();
                 GC.KeepAlive(mutex);
+            }
+        }
+
+        // Started from a packaged app (by Claude Code in the Claude desktop app,
+        // for one), Quick Send shares that app's private view of AppData and
+        // the registry, even with no package identity of its own. The new files
+        // it writes in AppData, its logs among them, go to the app's private
+        // copy under %LOCALAPPDATA%\Packages, where Notepad and Explorer can't
+        // see them, and "Start with Windows" changes only the private registry.
+        // This writes a file and looks for it there.
+        private static bool AppDataRedirected()
+        {
+            string name = "ClaudeQuickSend-check-" + Guid.NewGuid().ToString("N") + ".tmp";
+            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), name);
+            try
+            {
+                File.WriteAllText(path, "");
+                string packages = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Packages");
+                if (!Directory.Exists(packages)) return false;
+                foreach (string dir in Directory.GetDirectories(packages))
+                {
+                    if (File.Exists(Path.Combine(dir, "LocalCache", "Roaming", name))) return true;
+                }
+                return false;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            finally
+            {
+                try
+                {
+                    File.Delete(path);
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+
+        // Explorer runs outside any package, so a copy it starts sees the real
+        // AppData. This waits for that copy to be running before this one
+        // exits. The restart mutex tells the new copy it is the restarted one,
+        // so it carries on as it is rather than restarting again.
+        private static bool RestartThroughExplorer()
+        {
+            try
+            {
+                bool first;
+                using (var restarting = new Mutex(true, RestartMutexName, out first))
+                {
+                    if (!first) return false;
+                    string exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                    Process.Start("explorer.exe", "\"" + exe + "\"");
+                    for (int waited = 0; waited < 10000; waited += 100)
+                    {
+                        Mutex running;
+                        if (Mutex.TryOpenExisting(InstanceMutexName, out running))
+                        {
+                            running.Dispose();
+                            return true;
+                        }
+                        Thread.Sleep(100);
+                    }
+                    return false;
+                }
+            }
+            catch (Exception)
+            {
+                return false;
             }
         }
 

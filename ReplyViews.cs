@@ -589,6 +589,7 @@ namespace ClaudeQuickSend
     {
         private const double W = 580, Radius = 22, Side = 20;
         private const double BodyW = W - 2 * Side;
+        private const double RowReach = 8;   // clickable rows start this far left of the text, so the words in them line up with it
         private const int MaxCards = 40;
 
         private readonly Reply reply;
@@ -599,6 +600,7 @@ namespace ClaudeQuickSend
         private Segmented tabs;
         private FrameworkElement viewToggle;
         private ScrollViewer scroller;
+        private Border page;
         private Border thumb;
         private Grid body;
         private double dragFromY, dragFromOffset;
@@ -728,7 +730,7 @@ namespace ClaudeQuickSend
         private void ShowTab(int index)
         {
             if (index < 0 || index >= tabViews.Count) return;
-            scroller.Content = index == editsTab ? BuildEdits(host.State.TrackChanges) : tabViews[index];
+            page.Child = index == editsTab ? BuildEdits(host.State.TrackChanges) : tabViews[index];
             scroller.ScrollToTop();
             if (viewToggle != null) viewToggle.Visibility = index == editsTab ? Visibility.Visible : Visibility.Hidden;
             if (tabs != null) tabs.Select(index);
@@ -820,6 +822,13 @@ namespace ClaudeQuickSend
             scroller.Focusable = false;
             scroller.CanContentScroll = false;
             scroller.ScrollChanged += delegate { UpdateThumb(); };
+            // The scroller cuts off whatever is outside it, so it reaches as
+            // far left as the rows do (or their rounded corners would be cut
+            // square), and the page inside starts back where the text does.
+            scroller.Margin = new Thickness(-RowReach, 0, 0, 0);
+            page = new Border();
+            page.Padding = new Thickness(RowReach, 0, 0, 0);
+            scroller.Content = page;
             g.Children.Add(scroller);
 
             // Nothing beyond the headline: just the header and the buttons.
@@ -892,7 +901,7 @@ namespace ClaudeQuickSend
             if (reply.Suggestions.Count > 0 && !reply.RunFailed)
             {
                 var list = new StackPanel();
-                list.Margin = new Thickness(-8, 0, 0, 8);
+                list.Margin = new Thickness(-RowReach, 0, 0, 8);
                 foreach (string suggestion in reply.Suggestions)
                 {
                     string instruction = suggestion;
@@ -968,7 +977,7 @@ namespace ClaudeQuickSend
                     host.SendFollowUp(reply, "I've now allowed " + string.Join(", ", rules.ToArray()) + ". Please try again.");
                     FadeAway();
                 });
-            retry.Margin = new Thickness(-8, -4, 0, 8);
+            retry.Margin = new Thickness(-RowReach, -4, 0, 8);
             retry.Visibility = Visibility.Collapsed;
 
             bool prefixes = rules.Exists(r => r.EndsWith(":*)"));
@@ -1150,7 +1159,7 @@ namespace ClaudeQuickSend
         private void AddQuestion(StackPanel stack)
         {
             var list = new StackPanel();
-            list.Margin = new Thickness(-8, 8, 0, 0);
+            list.Margin = new Thickness(-RowReach, 8, 0, 0);
             foreach (string option in reply.Options)
             {
                 string instruction = option;

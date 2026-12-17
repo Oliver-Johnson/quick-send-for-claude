@@ -1877,6 +1877,8 @@ namespace ClaudeQuickSend
             para.Clear();
         }
 
+        // A block of code, with a button in its top right corner that shows
+        // while the mouse is over the block and copies just this block.
         private static Control CodeBlock(string code)
         {
             var box = new Border();
@@ -1885,11 +1887,63 @@ namespace ClaudeQuickSend
             box.BorderBrush = Palette.CardEdge;
             box.BorderThickness = new Thickness(1);
             box.Padding = new Thickness(12, 8, 12, 9);
-            box.Margin = new Thickness(0, 0, 0, 9);
             TextBlock t = Views.Text(code, 12.5, FontWeight.Normal, Look.Fg);
             t.FontFamily = Look.MonoFont;
             box.Child = t;
-            return box;
+
+            Icon copyIcon = Look.Glyph(Icons.Copy, 13, Look.Fg2);
+            Icon doneIcon = Look.Glyph(Icons.Check, 13, Palette.Of(Palette.Green, 255));
+            doneIcon.IsVisible = false;
+            var icons = new Grid();
+            icons.Children.Add(copyIcon);
+            icons.Children.Add(doneIcon);
+            var copy = new GlassButton(icons, 28, 28, ButtonLook.Bead);
+            copy.ToolTipText = "Copy this block";
+            // Nearly opaque behind the glass, so code under the button doesn't show through.
+            var corner = new Border();
+            corner.CornerRadius = new CornerRadius(14);
+            corner.Background = Look.Smoked;
+            corner.HorizontalAlignment = HorizontalAlignment.Right;
+            corner.VerticalAlignment = VerticalAlignment.Top;
+            corner.Margin = new Thickness(0, 5, 5, 0);
+            corner.Opacity = 0;
+            corner.Child = copy;
+
+            DispatcherTimer reset = null;
+            copy.Click += async delegate
+            {
+                try
+                {
+                    IClipboard clipboard = TopLevel.GetTopLevel(copy)?.Clipboard;
+                    if (clipboard == null) return;
+                    await clipboard.SetTextAsync(code);
+                }
+                catch (Exception ex)
+                {
+                    Program.Log(ex);
+                    return;
+                }
+                copyIcon.IsVisible = false;
+                doneIcon.IsVisible = true;
+                if (reset != null) reset.Stop();
+                reset = new DispatcherTimer();
+                reset.Interval = TimeSpan.FromSeconds(1.6);
+                reset.Tick += delegate
+                {
+                    reset.Stop();
+                    copyIcon.IsVisible = true;
+                    doneIcon.IsVisible = false;
+                };
+                reset.Start();
+            };
+
+            var block = new Grid();
+            block.Margin = new Thickness(0, 0, 0, 9);
+            block.Children.Add(box);
+            block.Children.Add(corner);
+            block.PointerEntered += delegate { Anim.Opacity(corner, 1, 140, Anim.EaseOut); };
+            block.PointerExited += delegate { Anim.Opacity(corner, 0, 220, Anim.EaseOut); };
+            return block;
         }
 
         public static TextBlock Inline(string text, double size, IBrush brush)

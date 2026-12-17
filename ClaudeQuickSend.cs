@@ -116,7 +116,10 @@ namespace ClaudeQuickSend
         [STAThread]
         private static void Main(string[] args)
         {
-            if (AppDataRedirected() && RestartThroughExplorer()) return;
+            // A test copy given its own data folder keeps running as it is,
+            // since a copy started by Explorer wouldn't get that setting.
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("QUICK_SEND_DATA_DIR")) &&
+                AppDataRedirected() && RestartThroughExplorer()) return;
 
             bool createdNew;
             using (var mutex = new Mutex(true, InstanceMutexName, out createdNew))

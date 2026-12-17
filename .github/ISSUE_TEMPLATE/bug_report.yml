@@ -77,7 +77,7 @@ body:
     attributes:
       label: Which version of Quick Send?
       description: The release you downloaded, or the commit if you built it yourself (`git log -1 --oneline`).
-      placeholder: v1.0.0
+      placeholder: v1.1.0
     validations:
       required: false
 

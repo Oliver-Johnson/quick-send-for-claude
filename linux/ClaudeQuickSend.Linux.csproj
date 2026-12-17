@@ -17,7 +17,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <InvariantGlobalization>true</InvariantGlobalization>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Product>Quick Send for Claude</Product>
     <!-- The shared files are written for C# 5 and the Windows compiler. -->
     <NoWarn>$(NoWarn);CA1416</NoWarn>

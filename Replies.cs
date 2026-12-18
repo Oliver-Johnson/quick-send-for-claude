@@ -172,6 +172,8 @@ For every format:
         public string Folder;
         public DateTime Finished = DateTime.Now;
         public string LogPath;
+        public string Instruction = "";   // what you typed, or the option or next step you clicked
+        public string Follows;            // for an option or next step: the file name of the log it answered
 
         public bool Structured;           // Claude ended with a <response> block
         public ReplyFormat Format = ReplyFormat.Brief;
@@ -934,21 +936,7 @@ For every format:
                     if (pos >= 0) e.Section = Sections.At(content, pos, e.FullPath);
                 }
 
-                if (e.Kind == EditKind.Edit)
-                {
-                    // Prose is compared as paragraphs, so the source's line
-                    // wrapping (and any change to it) doesn't show.
-                    bool prose = Prose.IsProse(e.FullPath);
-                    e.Diff = prose ? WordDiff.Compute(Prose.Reflow(e.Before), Prose.Reflow(e.After), true)
-                                   : WordDiff.Compute(e.Before, e.After, false);
-                    e.WordsAdded = WordDiff.CountWords(e.Diff, DiffKind.Added);
-                    e.WordsRemoved = WordDiff.CountWords(e.Diff, DiffKind.Removed);
-                }
-                else
-                {
-                    e.Diff = new List<DiffPiece> { new DiffPiece(DiffKind.Added, e.After) };
-                    e.WordsAdded = WordDiff.CountWords(e.Diff, DiffKind.Added);
-                }
+                Measure(e);
             }
 
             // In the order you'd read them: file by file (first edited first),
@@ -964,6 +952,29 @@ For every format:
             });
             reply.Edits.Clear();
             foreach (KeyValuePair<int, FileEdit> pair in sorted) reply.Edits.Add(pair.Value);
+        }
+
+        // The word-level diff of an edit and how many words it added and cut.
+        // Also used for an edit read back from a log, which keeps only the
+        // text before and after.
+        public static void Measure(FileEdit e)
+        {
+            if (e.Kind == EditKind.Edit)
+            {
+                // Prose is compared as paragraphs, so the source's line
+                // wrapping (and any change to it) doesn't show.
+                bool prose = Prose.IsProse(e.FullPath);
+                e.Diff = prose ? WordDiff.Compute(Prose.Reflow(e.Before), Prose.Reflow(e.After), true)
+                               : WordDiff.Compute(e.Before, e.After, false);
+                e.WordsAdded = WordDiff.CountWords(e.Diff, DiffKind.Added);
+                e.WordsRemoved = WordDiff.CountWords(e.Diff, DiffKind.Removed);
+            }
+            else
+            {
+                e.Diff = new List<DiffPiece> { new DiffPiece(DiffKind.Added, e.After) };
+                e.WordsAdded = WordDiff.CountWords(e.Diff, DiffKind.Added);
+                e.WordsRemoved = 0;
+            }
         }
 
         private static string ReplaceFirst(string text, string find, string with)

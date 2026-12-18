@@ -27,6 +27,7 @@
   <ItemGroup>
     <Compile Include="..\Core.cs" Link="Shared\Core.cs" />
     <Compile Include="..\Replies.cs" Link="Shared\Replies.cs" />
+    <Compile Include="..\History.cs" Link="Shared\History.cs" />
     <Compile Include="..\Maths.cs" Link="Shared\Maths.cs" />
     <Compile Include="*.cs" />
   </ItemGroup>

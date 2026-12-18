@@ -53,6 +53,8 @@ namespace ClaudeQuickSend
             box = new QuickSendWindow(state);
             box.SendRequested += OnSendRequested;
             box.OpenReplyRequested += ShowLastReply;
+            box.OpenHistoryRequested += delegate(Reply reply) { ShowPanel(reply); };
+            box.Pending = PendingJobs;
             box.Shown += delegate
             {
                 if (bubble != null) bubble.Reposition(); // out of the box's way
@@ -65,6 +67,7 @@ namespace ClaudeQuickSend
             menu.Items.Add(new NativeMenuItemSeparator());
             menu.Items.Add(Item("Open (" + Settings.HotkeyLabel + ")", delegate { box.ShowBox(); }));
             menu.Items.Add(Item("Show last reply", ShowLastReply));
+            menu.Items.Add(Item("History…", delegate { box.ShowHistory(); }));
             menu.Items.Add(Item("Open latest log", OpenLatestLog));
             menu.Items.Add(Item("Open logs folder", OpenLogsFolder));
             menu.Items.Add(Item("Allowed tools…", OpenAllowedTools));
@@ -131,6 +134,7 @@ namespace ClaudeQuickSend
                 case "toggle": box.ToggleVisible(); break;
                 case "show": box.ShowBox(); break;
                 case "reply": ShowLastReply(); break;
+                case "history": box.ShowHistory(); break;
                 case "logs": OpenLogsFolder(); break;
                 case "allowed-tools": OpenAllowedTools(); break;
                 case "quit": TryExit(); break;
@@ -218,9 +222,23 @@ namespace ClaudeQuickSend
         private void OnSendRequested(Job job)
         {
             job.Progress = delegate { Post(UpdateStatus); };
+            History.Queued(job);
             Interlocked.Increment(ref pending);
             queue.Add(job);
             UpdateStatus();
+        }
+
+        // What's running now, then what's queued, in order (for the History list).
+        private List<Job> PendingJobs()
+        {
+            var list = new List<Job>();
+            Job running = current;
+            if (running != null) list.Add(running);
+            foreach (Job job in queue.ToArray())
+            {
+                if (job != running) list.Add(job);
+            }
+            return list;
         }
 
         private void WorkerLoop()
@@ -228,6 +246,7 @@ namespace ClaudeQuickSend
             foreach (Job job in queue.GetConsumingEnumerable())
             {
                 current = job;
+                job.Running = true;
                 Post(UpdateStatus);
                 try
                 {
@@ -238,6 +257,7 @@ namespace ClaudeQuickSend
                     Program.Log(ex);
                     job.ExitCode = -1;
                 }
+                job.Running = false;
                 current = null;
                 Interlocked.Decrement(ref pending);
                 Job done = job;
@@ -290,6 +310,8 @@ namespace ClaudeQuickSend
                 }
             }
             lastReply = reply;
+            ReplyLog.AppendData(reply); // History reads it back from the log
+            History.Done(job);
             if (job.ExitCode != 0 || Settings.NotifyWhenDone) ShowBubble(reply);
             UpdateStatus();
         }
@@ -361,22 +383,34 @@ namespace ClaudeQuickSend
 
         private void ShowLastReply()
         {
-            if (lastReply != null) ShowPanel(lastReply);
+            Reply reply = lastReply ?? History.Newest(); // the newest log, after a restart
+            if (reply != null) ShowPanel(reply);
             else OpenLatestLog();
         }
 
         public void ShowPanel(Reply reply)
         {
+            ShowPanel(reply, null);
+        }
+
+        // Shows a reply in the panel. Stepping from one panel to the next
+        // keeps it where you moved it.
+        public void ShowPanel(Reply reply, ReplyPanel replacing)
+        {
             if (bubble != null) bubble.FadeAway();
-            if (panel != null) panel.FadeAway();
+            if (panel != null && panel != replacing) panel.FadeAway();
             if (box.IsShowing) box.HideAndRestore();
             var shown = new ReplyPanel(reply, this);
+            if (replacing != null) shown.TakePlaceOf(replacing);
             panel = shown;
             shown.Closed += delegate
             {
                 if (panel == shown) panel = null;
             };
             shown.Open();
+            // Only once the new one has the keyboard, so it doesn't go back
+            // to what you were reading in between.
+            if (replacing != null) replacing.Close();
         }
 
         public void OpenLog(Reply reply)
@@ -385,7 +419,8 @@ namespace ClaudeQuickSend
         }
 
         // An option or a suggested next step, sent as a new instruction in the
-        // same folder and session.
+        // same folder and session. From a reply that isn't the latest, it says
+        // which reply it follows, since the session has moved on.
         public void SendFollowUp(Reply reply, string instruction)
         {
             if (reply.Folder == null || !Directory.Exists(reply.Folder))
@@ -395,7 +430,9 @@ namespace ClaudeQuickSend
             }
             var job = new Job();
             job.Folder = reply.Folder;
-            job.Text = instruction;
+            job.Instruction = instruction;
+            job.Text = History.IsLatest(reply) ? instruction : History.WithContext(reply, instruction);
+            job.Follows = reply.LogPath != null ? Path.GetFileName(reply.LogPath) : null;
             job.Continue = true;
             OnSendRequested(job);
         }
@@ -403,6 +440,13 @@ namespace ClaudeQuickSend
         public void AnswerInBox(Reply reply)
         {
             box.ShowFor(reply.Folder);
+        }
+
+        // Puts what you sent back in the box, to change and send again.
+        public void EditInBox(Reply reply)
+        {
+            box.ShowFor(reply.Folder);
+            box.SetDraft(reply.Instruction);
         }
 
         public bool TryGetBoxRect(out PixelRect rect)

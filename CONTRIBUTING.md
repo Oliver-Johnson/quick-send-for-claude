@@ -33,6 +33,7 @@ Shared by both versions:
 |---|---|
 | `Core.cs` | Paths, the allow-list, remembered folders, running Claude Code for each instruction and writing its log |
 | `Replies.cs` | The reply-format instructions given to Claude, reading Claude Code's stream-json output, the edits and their word-level diffs |
+| `History.cs` | The History list: reading replies back from the logs, which options have been sent, and the note an option from an older reply goes with |
 | `Maths.cs` | Reading LaTeX maths and laying it out, including `\ce{...}` and `\SI{...}{...}` |
 
 Windows (WPF, built by `build.bat`):

@@ -34,9 +34,11 @@ namespace ClaudeQuickSend
     {
         AppState State { get; }
         void ShowPanel(Reply reply);
+        void ShowPanel(Reply reply, ReplyPanel replacing);
         void OpenLog(Reply reply);
         void SendFollowUp(Reply reply, string instruction);
         void AnswerInBox(Reply reply);
+        void EditInBox(Reply reply);
         void AllowTools(List<string> rules);
         bool TryGetBoxRect(out Native.RECT rect);
     }
@@ -106,6 +108,8 @@ namespace ClaudeQuickSend
         public const string Read = "\uE736";
         public const string Send = "\uE725";
         public const string Shield = "\uE83D";
+        public const string ChevronLeft = "\uE76B";
+        public const string ChevronRight = "\uE76C";
     }
 
     internal static class Win
@@ -621,6 +625,10 @@ namespace ClaudeQuickSend
         private Grid body;
         private double dragFromY, dragFromOffset;
         private IntPtr previousWindow;
+        private bool keepPreviousWindow;
+        private readonly Reply older, newer;   // the messages either side of it in History
+        private bool hasSpot;                  // open where the panel it replaces was
+        private int spotX, spotY;
 
         public ReplyPanel(Reply reply, IReplyHost host) : base(false)
         {
@@ -628,31 +636,36 @@ namespace ClaudeQuickSend
             this.host = host;
             Title = "Claude's reply";
             Monitor = Win.ActiveMonitor();
+            older = History.Step(reply, -1);
+            newer = History.Step(reply, +1);
 
             DefineTabs();
 
             var layout = new Grid();
             layout.Margin = new Thickness(Side, 16, Side, 14);
-            foreach (GridLength h in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
+            foreach (GridLength h in new[] { GridLength.Auto, GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
             {
                 layout.RowDefinitions.Add(new RowDefinition { Height = h });
             }
             FrameworkElement header = BuildHeader();
             layout.Children.Add(header);
+            FrameworkElement asked = BuildYouAsked();
+            Grid.SetRow(asked, 1);
+            layout.Children.Add(asked);
             FrameworkElement bar = BuildTabBar();
-            Grid.SetRow(bar, 1);
+            Grid.SetRow(bar, 2);
             layout.Children.Add(bar);
             body = BuildBody();
-            Grid.SetRow(body, 2);
+            Grid.SetRow(body, 3);
             layout.Children.Add(body);
             FrameworkElement footer = BuildFooter();
-            Grid.SetRow(footer, 3);
+            Grid.SetRow(footer, 4);
             layout.Children.Add(footer);
 
             // As tall as the first tab needs, with room for the others to be
             // read without much scrolling, up to most of the display.
             double chrome = 16 + 14;
-            foreach (FrameworkElement part in new[] { header, bar, footer })
+            foreach (FrameworkElement part in new[] { header, asked, bar, footer })
             {
                 part.Measure(new Size(BodyW, double.PositiveInfinity));
                 chrome += part.DesiredSize.Height;
@@ -682,7 +695,7 @@ namespace ClaudeQuickSend
         public void Open()
         {
             IntPtr foreground = Native.GetForegroundWindow();
-            previousWindow = Win.IsOurs(foreground) ? IntPtr.Zero : foreground;
+            if (!keepPreviousWindow) previousWindow = Win.IsOurs(foreground) ? IntPtr.Zero : foreground;
             Appear();
             Activate();
             Native.SetForegroundWindow(Hwnd);
@@ -702,10 +715,43 @@ namespace ClaudeQuickSend
 
         protected override void Place()
         {
-            if (Hwnd == IntPtr.Zero || UserPlaced) return;
+            if (Hwnd == IntPtr.Zero) return;
+            if (hasSpot)
+            {
+                hasSpot = false;
+                UserPlaced = true;
+                MoveGlass(spotX, spotY);
+                return;
+            }
+            if (UserPlaced) return;
             int x, y;
             AnchorOnMonitor(host.State, out x, out y);
             MoveGlass(x, y);
+        }
+
+        // Opens in place of another panel (stepping through History): where
+        // you moved that one, and closing gives the keyboard back to what you
+        // were reading before either.
+        public void TakePlaceOf(ReplyPanel other)
+        {
+            previousWindow = other.previousWindow;
+            keepPreviousWindow = true;
+            if (other.Monitor != IntPtr.Zero) Monitor = other.Monitor;
+            Native.RECT win;
+            if (other.UserPlaced && other.Hwnd != IntPtr.Zero && Native.GetWindowRect(other.Hwnd, out win))
+            {
+                double s = Native.MonitorScale(Monitor);
+                spotX = win.Left + Px(PadSide, s);
+                spotY = win.Top + Px(PadTop, s);
+                hasSpot = true;
+            }
+        }
+
+        // The next older (-1) or newer (+1) message from this folder.
+        private void Step(int direction)
+        {
+            Reply to = direction < 0 ? older : newer;
+            if (to != null) host.ShowPanel(to, this);
         }
 
         // ---- tabs ----------------------------------------------------------
@@ -766,6 +812,7 @@ namespace ClaudeQuickSend
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             FrameworkElement badge = Views.StatusBadge(reply, 26);
             badge.Margin = new Thickness(0, 1, 12, 0);
@@ -786,9 +833,90 @@ namespace ClaudeQuickSend
             close.VerticalAlignment = VerticalAlignment.Top;
             close.Margin = new Thickness(8, -4, 0, 0);
             close.Click += FadeAway;
-            Grid.SetColumn(close, 2);
+            Grid.SetColumn(close, 3);
             g.Children.Add(close);
+
+            // Older and newer messages from this folder, either side of where
+            // this one is: "3 of 12".
+            if (older != null || newer != null)
+            {
+                var nav = new StackPanel();
+                nav.Orientation = Orientation.Horizontal;
+                nav.VerticalAlignment = VerticalAlignment.Top;
+                nav.Margin = new Thickness(8, -4, 0, 0);
+                nav.Children.Add(NavButton(Glyphs.ChevronLeft, "Older message (\u2190)", older != null, -1));
+                TextBlock where = Views.Text(History.Position(reply), 11.5, FontWeights.Normal, Theme.Fg3);
+                where.TextWrapping = TextWrapping.NoWrap;
+                where.VerticalAlignment = VerticalAlignment.Center;
+                where.Margin = new Thickness(2, 0, 2, 1);
+                nav.Children.Add(where);
+                nav.Children.Add(NavButton(Glyphs.ChevronRight, "Newer message (\u2192)", newer != null, +1));
+                Grid.SetColumn(nav, 2);
+                g.Children.Add(nav);
+            }
             return g;
+        }
+
+        private GlassButton NavButton(string glyph, string tip, bool enabled, int direction)
+        {
+            var b = new GlassButton(Theme.Glyph(glyph, 10, Theme.Fg2), 26, 30, ButtonLook.Plain);
+            b.ToolTip = tip;
+            if (!enabled)
+            {
+                b.Opacity = 0.3;
+                b.IsHitTestVisible = false;
+            }
+            b.Click += delegate { Step(direction); };
+            return b;
+        }
+
+        // What you sent, under the headline: two lines, and the rest on a click.
+        private FrameworkElement BuildYouAsked()
+        {
+            string sent = (reply.Instruction ?? "").Trim();
+            var card = new Border();
+            if (sent.Length == 0)
+            {
+                card.Visibility = Visibility.Collapsed;
+                return card;
+            }
+            card.CornerRadius = new CornerRadius(11);
+            card.Background = Theme.Solid(14, 255, 255, 255);
+            card.Padding = new Thickness(RowReach + 2, 7, 12, 8);
+            card.Margin = new Thickness(-RowReach, 0, 0, 12);
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            TextBlock you = Views.Text("You", 13, FontWeights.SemiBold, Theme.Fg3);
+            you.Margin = new Thickness(0, 0, 8, 0);
+            Views.MaxLines(you, 1);
+            // Beside the first line: held to one line's height, it would
+            // otherwise be centred against a longer instruction.
+            you.VerticalAlignment = VerticalAlignment.Top;
+            g.Children.Add(you);
+            TextBlock t = Views.Text(sent, 13, FontWeights.Normal, Theme.Fg2);
+            Views.MaxLines(t, 2);
+            Grid.SetColumn(t, 1);
+            g.Children.Add(t);
+            card.Child = g;
+            double twoLines = t.MaxHeight;
+            bool expanded = false;
+            card.MouseLeftButtonDown += (s, e) => { e.Handled = true; };
+            card.MouseLeftButtonUp += (s, e) =>
+            {
+                e.Handled = true;
+                if (!expanded && !Views.CutShort(t)) return;
+                expanded = !expanded;
+                t.MaxHeight = expanded ? double.PositiveInfinity : twoLines;
+                card.ToolTip = expanded ? "Show less" : "Show all of it";
+            };
+            card.Loaded += delegate
+            {
+                if (!Views.CutShort(t)) return;
+                card.Cursor = Cursors.Hand;
+                card.ToolTip = "Show all of it";
+            };
+            return card;
         }
 
         private FrameworkElement BuildTabBar()
@@ -921,6 +1049,12 @@ namespace ClaudeQuickSend
                 foreach (string suggestion in reply.Suggestions)
                 {
                     string instruction = suggestion;
+                    DateTime sentAt;
+                    if (History.WasSent(reply, instruction, out sentAt))
+                    {
+                        list.Children.Add(Views.SentRow(instruction, sentAt, 1));
+                        continue;
+                    }
                     list.Children.Add(Views.ActionRow(Glyphs.Forward, instruction, 1, "Send this to Claude", delegate
                     {
                         host.SendFollowUp(reply, instruction);
@@ -952,6 +1086,15 @@ namespace ClaudeQuickSend
             bar.Children.Add(Views.Button(Glyphs.Document, "Open log", false,
                 "The whole run in Notepad: your instruction, Claude's reply and any errors",
                 delegate { host.OpenLog(reply); }));
+            if ((reply.Instruction ?? "").Trim().Length > 0)
+            {
+                bar.Children.Add(Views.Button(Glyphs.Edit, "Send again\u2026", false,
+                    "Put this instruction back in the box, to change it and send it again", delegate
+                    {
+                        FadeAway();
+                        host.EditInBox(reply);
+                    }));
+            }
             bar.Children.Add(Views.Button(Glyphs.Send, "New message", true,
                 "Close this and write your next instruction (Ctrl+N)", NewMessage));
             stack.Children.Add(bar);
@@ -1044,6 +1187,8 @@ namespace ClaudeQuickSend
             switch (e.Key)
             {
                 case Key.Escape: FadeAway(); break;
+                case Key.Left: Step(-1); break;
+                case Key.Right: Step(+1); break;
                 case Key.C:
                     if (!ctrl) return;
                     CopyReply();
@@ -1179,6 +1324,12 @@ namespace ClaudeQuickSend
             foreach (string option in reply.Options)
             {
                 string instruction = option;
+                DateTime sentAt;
+                if (History.WasSent(reply, instruction, out sentAt))
+                {
+                    list.Children.Add(Views.SentRow(instruction, sentAt, Views.AllLines));
+                    continue;
+                }
                 list.Children.Add(Views.ActionRow(Glyphs.Forward, instruction, Views.AllLines, "Send this to Claude", delegate
                 {
                     host.SendFollowUp(reply, instruction);
@@ -1359,14 +1510,14 @@ namespace ClaudeQuickSend
             var parts = new List<string>();
             parts.Add(Paths.FolderName(r.Folder));
             if (r.Status == ReplyStatus.Failed) parts.Add("didn't finish");
-            else if (r.Format == ReplyFormat.Question) parts.Add("needs your answer");
+            else if (r.Format == ReplyFormat.Question) parts.Add(History.QuestionState(r));
             else if (r.Status == ReplyStatus.Blocked) parts.Add("blocked");
             else if (r.Status == ReplyStatus.Partial) parts.Add("partly done");
             string edits = r.EditSummary();
             if (edits.Length > 0) parts.Add(edits);
             else if (full && !r.Failed) parts.Add("no edits");
             if (full && r.DurationMs > 0) parts.Add("took " + Duration(r.DurationMs));
-            parts.Add(r.Finished.ToString("HH:mm"));
+            parts.Add(History.TimeLabel(r.Finished));
             return string.Join("  \u00B7  ", parts.ToArray());
         }
 
@@ -1468,6 +1619,39 @@ namespace ClaudeQuickSend
                 e.Handled = true;
                 if (click != null) click();
             };
+            return row;
+        }
+
+        // An option or next step that has been sent already: greyed, with when.
+        public static Border SentRow(string text, DateTime when, int maxLines)
+        {
+            var row = new Border();
+            row.CornerRadius = new CornerRadius(11);
+            row.Background = Theme.Solid(8, 255, 255, 255);
+            row.Padding = new Thickness(10, 7, 12, 8);
+            row.Margin = new Thickness(0, 0, 0, 4);
+            row.ToolTip = "Sent to Claude " + (when.Date == DateTime.Today ? "at " : "") + History.TimeLabel(when);
+
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            TextBlock icon = Theme.Glyph(Glyphs.Check, 11.5, Theme.Fg3);
+            icon.HorizontalAlignment = HorizontalAlignment.Left;
+            icon.VerticalAlignment = VerticalAlignment.Top;
+            icon.Margin = new Thickness(2, 3, 0, 0);
+            g.Children.Add(icon);
+            TextBlock t = Text(text, 13, FontWeights.Normal, Theme.Fg3);
+            MaxLines(t, maxLines);
+            Grid.SetColumn(t, 1);
+            g.Children.Add(t);
+            TextBlock sent = Text("Sent " + History.TimeLabel(when), 11.5, FontWeights.Normal, Theme.Fg3);
+            sent.TextWrapping = TextWrapping.NoWrap;
+            sent.VerticalAlignment = VerticalAlignment.Top;
+            sent.Margin = new Thickness(10, 1, 0, 0);
+            Grid.SetColumn(sent, 2);
+            g.Children.Add(sent);
+            row.Child = g;
             return row;
         }
 

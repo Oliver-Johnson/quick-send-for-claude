@@ -54,6 +54,7 @@ If you install Claude Code separately, `claude auth login` does the same job, an
 | **Esc** | Hide |
 | **New session** | Switch on to send this one without `--continue`, so Claude starts fresh. Switches itself off after sending |
 | **Reply** | Show Claude's last reply in full (also **Show last reply** in the tray menu) |
+| **History** (clock, top) | List what you've sent from this folder, with Claude's replies (also **Ctrl+H**, or **History…** in the tray menu). See [History](#history) |
 
 - The box opens on the display you're working on: the one with the window you were in, or the one with the mouse if you were on the desktop or taskbar.
 - To move the box, drag it by any empty area. It remembers the spot (say, bottom-right) and uses the same spot on whichever display it opens on.
@@ -101,9 +102,19 @@ If Claude tried something it isn't allowed to (say, running `python`), the panel
 
 <p align="center"><img src="docs/screenshots/allow.png" width="70%" alt="A reply saying Python isn't allowed yet, with an Allow python button"></p>
 
-The panel's buttons are **Copy** (the reply as text, Ctrl+C), **Open log** and **New message** (Ctrl+N), which closes the panel and opens the box in the same folder. Esc closes the panel and puts you back where you were.
+The panel's buttons are **Copy** (the reply as text, Ctrl+C), **Open log**, **Send again…**, which puts your instruction back in the box to change and send, and **New message** (Ctrl+N), which closes the panel and opens the box in the same folder. Esc closes the panel and puts you back where you were.
 
 How Claude is told about the formats: the app adds instructions to Claude Code's system prompt (`--append-system-prompt-file`). They're in `ReplyFormats.Prompt` in `Replies.cs`, and each run writes them to `reply-formats.md` in the app's folder (`%APPDATA%\ClaudeQuickSend` on Windows, `~/.config/ClaudeQuickSend` on Linux). If an older Claude Code doesn't support this, the app drops back to the plain reply.
+
+## History
+
+The clock next to the folder chip (or **Ctrl+H**) lists what you've sent from the box's folder, newest first: what you asked, the first line of Claude's reply, and when. A question says whether you've answered it, and anything still running or queued is at the top. Click a message, or choose it with the arrow keys and press **Enter**, to open it in the panel.
+
+In the panel, the line under the headline is what you sent; click it to see all of it if it's long. **‹** and **›** at the top (or the **←** and **→** keys) step to the next older or newer message from the same folder.
+
+An option or next step you've already sent is greyed out, with when you sent it. The others still work. Sent from a reply that isn't the latest one, an option goes with a note saying which reply and question it answers, as the conversation has moved on.
+
+History is read from the logs, so there's nothing else to keep or clear: each log ends with the reply's data, and deleting a log takes that message out of the list. Logs from before History was added show too, read back from their text, though an edit of more than 60 lines shows only its first 60.
 
 ## What Claude is allowed to do
 
@@ -193,6 +204,7 @@ The tray icon uses the StatusNotifierItem standard, which KDE, Cinnamon, XFCE, B
 | | |
 |---|---|
 | `claude-quick-send --reply` | Show Claude's last reply |
+| `claude-quick-send --history` | Open the box with its History list |
 | `claude-quick-send --logs` | Open the logs folder |
 | `claude-quick-send --allowed-tools` | Open the list of extra allowed tools |
 | `claude-quick-send --quit` | Exit |

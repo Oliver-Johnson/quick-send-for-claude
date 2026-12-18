@@ -523,7 +523,9 @@ namespace ClaudeQuickSend
     internal sealed class Job
     {
         public string Folder;
-        public string Text;
+        public string Text;                // what Claude is sent
+        public string Instruction;         // what you typed or clicked, if Text adds to it (History shows this)
+        public string Follows;             // for an option or next step: the file name of the log it answered
         public bool Continue;
         public bool FellBackToNewSession;
         public string LogPath;
@@ -532,6 +534,7 @@ namespace ClaudeQuickSend
         public JobProblem Problem;
         public Reply Reply;                // what Claude sent back, once it's finished
         public volatile string Activity;   // what Claude is doing now, e.g. "Editing intro.tex"
+        public volatile bool Running;      // started, and not yet finished
         public Action Progress;            // called on the worker thread when Activity changes
         public string Mode;                // how the output was read, for the log
     }
@@ -594,6 +597,8 @@ namespace ClaudeQuickSend
                 job.Reply.Headline = ResponseBlock.FirstSentence(output);
             }
             job.Reply.Folder = job.Folder;
+            job.Reply.Instruction = job.Instruction ?? job.Text;
+            job.Reply.Follows = job.Follows;
             SessionCosts.Count(job.Reply, !job.Continue || job.FellBackToNewSession);
 
             if (code != 0)
@@ -749,6 +754,7 @@ namespace ClaudeQuickSend
                 sb.AppendLine("Started:  " + started.ToString("yyyy-MM-dd HH:mm:ss"));
                 sb.AppendLine("Finished: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
                 sb.AppendLine("Session:  " + session);
+                if (!string.IsNullOrEmpty(job.Follows)) sb.AppendLine("Follows:  " + job.Follows);
                 sb.AppendLine("Output:   " + (job.Mode ?? ""));
                 if (reply.Turns > 0 && reply.SessionCostUsd >= 0)
                 {

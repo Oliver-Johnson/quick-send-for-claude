@@ -15,7 +15,7 @@ pushd "%~dp0"
 "%FW%\csc.exe" /nologo /target:winexe /optimize+ /out:ClaudeQuickSend.exe /win32manifest:app.manifest ^
   /reference:"%WPF%\PresentationCore.dll" /reference:"%WPF%\PresentationFramework.dll" /reference:"%WPF%\WindowsBase.dll" ^
   /reference:"%FW%\System.Xaml.dll" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll ^
-  ClaudeQuickSend.cs Core.cs Replies.cs ReplyViews.cs Maths.cs MathsWpf.cs
+  ClaudeQuickSend.cs Core.cs Replies.cs History.cs ReplyViews.cs Maths.cs MathsWpf.cs
 if errorlevel 1 (
     echo.
     echo Build failed - copy the errors above and send them to Claude.

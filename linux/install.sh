@@ -113,11 +113,15 @@ Terminal=false
 Categories=Utility;Development;
 Keywords=Claude;Claude Code;LaTeX;
 StartupNotify=false
-Actions=reply;logs;allowed;quit;
+Actions=reply;history;logs;allowed;quit;
 
 [Desktop Action reply]
 Name=Show last reply
 Exec=$exec_path --reply
+
+[Desktop Action history]
+Name=History
+Exec=$exec_path --history
 
 [Desktop Action logs]
 Name=Open logs folder

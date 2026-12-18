@@ -890,6 +890,9 @@ namespace ClaudeQuickSend
             TextBlock you = Views.Text("You", 13, FontWeights.SemiBold, Theme.Fg3);
             you.Margin = new Thickness(0, 0, 8, 0);
             Views.MaxLines(you, 1);
+            // Beside the first line: held to one line's height, it would
+            // otherwise be centred against a longer instruction.
+            you.VerticalAlignment = VerticalAlignment.Top;
             g.Children.Add(you);
             TextBlock t = Views.Text(sent, 13, FontWeights.Normal, Theme.Fg2);
             Views.MaxLines(t, 2);

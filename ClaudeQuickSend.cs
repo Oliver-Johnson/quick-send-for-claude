@@ -429,6 +429,8 @@ namespace ClaudeQuickSend
             box = new QuickSendWindow(state);
             box.SendRequested += OnSendRequested;
             box.OpenReplyRequested += ShowLastReply;
+            box.OpenHistoryRequested += delegate(Reply reply) { ShowPanel(reply); };
+            box.Pending = PendingJobs;
             box.Opened += delegate
             {
                 if (bubble != null) bubble.Reposition(); // out of the box's way
@@ -441,6 +443,8 @@ namespace ClaudeQuickSend
             var openItem = new Forms.ToolStripMenuItem("Open", null, delegate { box.ToggleVisible(); });
             openItem.ShortcutKeyDisplayString = Settings.HotkeyLabel;
             var replyItem = new Forms.ToolStripMenuItem("Show last reply", null, delegate { ShowLastReply(); });
+            var historyItem = new Forms.ToolStripMenuItem("History\u2026", null, delegate { box.ShowHistory(); });
+            historyItem.ToolTipText = "What you've sent from the box's folder, and Claude's replies.";
             var logItem = new Forms.ToolStripMenuItem("Open latest log", null, delegate { OpenLatestLog(); });
             var logsItem = new Forms.ToolStripMenuItem("Open logs folder", null, delegate { OpenLogsFolder(); });
             var allowedItem = new Forms.ToolStripMenuItem("Allowed tools\u2026", null, delegate { OpenAllowedTools(); });
@@ -450,7 +454,7 @@ namespace ClaudeQuickSend
             var exitItem = new Forms.ToolStripMenuItem("Exit", null, delegate { TryExit(); });
             menu.Items.AddRange(new Forms.ToolStripItem[]
             {
-                title, new Forms.ToolStripSeparator(), openItem, replyItem, logItem, logsItem, allowedItem, startupItem,
+                title, new Forms.ToolStripSeparator(), openItem, replyItem, historyItem, logItem, logsItem, allowedItem, startupItem,
                 new Forms.ToolStripSeparator(), exitItem
             });
 
@@ -493,9 +497,23 @@ namespace ClaudeQuickSend
         private void OnSendRequested(Job job)
         {
             job.Progress = delegate { Post(UpdateStatus); };
+            History.Queued(job);
             Interlocked.Increment(ref pending);
             queue.Add(job);
             UpdateStatus();
+        }
+
+        // What's running now, then what's queued, in order (for the History list).
+        private List<Job> PendingJobs()
+        {
+            var list = new List<Job>();
+            Job running = current;
+            if (running != null) list.Add(running);
+            foreach (Job job in queue.ToArray())
+            {
+                if (job != running) list.Add(job);
+            }
+            return list;
         }
 
         private void WorkerLoop()
@@ -503,6 +521,7 @@ namespace ClaudeQuickSend
             foreach (Job job in queue.GetConsumingEnumerable())
             {
                 current = job;
+                job.Running = true;
                 Post(UpdateStatus);
                 try
                 {
@@ -512,6 +531,7 @@ namespace ClaudeQuickSend
                 {
                     job.ExitCode = -1;
                 }
+                job.Running = false;
                 current = null;
                 Interlocked.Decrement(ref pending);
                 Job done = job;
@@ -564,6 +584,8 @@ namespace ClaudeQuickSend
                 }
             }
             lastReply = reply;
+            ReplyLog.AppendData(reply); // History reads it back from the log
+            History.Done(job);
             if (job.ExitCode != 0 || Settings.NotifyWhenDone) ShowBubble(reply);
             UpdateStatus();
         }
@@ -639,22 +661,34 @@ namespace ClaudeQuickSend
 
         private void ShowLastReply()
         {
-            if (lastReply != null) ShowPanel(lastReply);
+            Reply reply = lastReply ?? History.Newest(); // the newest log, after a restart
+            if (reply != null) ShowPanel(reply);
             else OpenLatestLog();
         }
 
         public void ShowPanel(Reply reply)
         {
+            ShowPanel(reply, null);
+        }
+
+        // Shows a reply in the panel. Stepping from one panel to the next
+        // keeps it where you moved it.
+        public void ShowPanel(Reply reply, ReplyPanel replacing)
+        {
             if (bubble != null) bubble.FadeAway();
-            if (panel != null) panel.FadeAway();
+            if (panel != null && panel != replacing) panel.FadeAway();
             if (box.IsVisible) box.HideAndRestore();
             var shown = new ReplyPanel(reply, this);
+            if (replacing != null) shown.TakePlaceOf(replacing);
             panel = shown;
             shown.Closed += delegate
             {
                 if (panel == shown) panel = null;
             };
             shown.Open();
+            // Only once the new one has the keyboard, so it doesn't go back
+            // to what you were reading in between.
+            if (replacing != null) replacing.Close();
         }
 
         public void OpenLog(Reply reply)
@@ -663,7 +697,8 @@ namespace ClaudeQuickSend
         }
 
         // An option or a suggested next step, sent as a new instruction in the
-        // same folder and session.
+        // same folder and session. From a reply that isn't the latest, it says
+        // which reply it follows, since the session has moved on.
         public void SendFollowUp(Reply reply, string instruction)
         {
             if (reply.Folder == null || !Directory.Exists(reply.Folder))
@@ -673,7 +708,9 @@ namespace ClaudeQuickSend
             }
             var job = new Job();
             job.Folder = reply.Folder;
-            job.Text = instruction;
+            job.Instruction = instruction;
+            job.Text = History.IsLatest(reply) ? instruction : History.WithContext(reply, instruction);
+            job.Follows = reply.LogPath != null ? Path.GetFileName(reply.LogPath) : null;
             job.Continue = true;
             OnSendRequested(job);
         }
@@ -681,6 +718,13 @@ namespace ClaudeQuickSend
         public void AnswerInBox(Reply reply)
         {
             box.ShowFor(reply.Folder);
+        }
+
+        // Puts what you sent back in the box, to change and send again.
+        public void EditInBox(Reply reply)
+        {
+            box.ShowFor(reply.Folder);
+            box.SetDraft(reply.Instruction);
         }
 
         public bool TryGetBoxRect(out Native.RECT rect)
@@ -893,6 +937,7 @@ namespace ClaudeQuickSend
         public const string GlyphLog = "\uE8A5";
         public const string GlyphReply = "\uE8BD";
         public const string GlyphCheck = "\uE73E";
+        public const string GlyphHistory = "\uE81C";
 
         public static SolidColorBrush Solid(byte a, byte r, byte g, byte b)
         {
@@ -1421,7 +1466,11 @@ namespace ClaudeQuickSend
     {
         public event Action<Job> SendRequested;
         public event Action OpenReplyRequested;
+        public event Action<Reply> OpenHistoryRequested;
         public event Action Opened;
+
+        // What's running now and what's queued, for the History list.
+        public Func<List<Job>> Pending;
 
         // Sizes in pixels at 100% scaling.
         private const double BoxW = 392, BoxH = 236, Radius = 22;
@@ -1457,6 +1506,20 @@ namespace ClaudeQuickSend
         private TextBlock statusText;
         private Popup folderMenu;
         private DateTime menuClosedAt;
+        private Grid topRow;
+        private GlassButton historyButton;
+        private Popup historyMenu;
+        private DateTime historyClosedAt;
+        private readonly List<HistoryRow> historyRows = new List<HistoryRow>();
+        private int historySelected = -1;
+
+        // A message in the History list that can be opened.
+        private sealed class HistoryRow
+        {
+            public Border Row;
+            public SolidColorBrush Fill;
+            public Reply Reply;
+        }
 
         public QuickSendWindow(AppState state)
         {
@@ -1512,6 +1575,7 @@ namespace ClaudeQuickSend
                 hotkeyRegistered = false;
             }
             CloseFolderMenu();
+            CloseHistoryMenu();
             Close();
         }
 
@@ -1624,18 +1688,26 @@ namespace ClaudeQuickSend
                 });
             }
 
-            // Row 0: folder chip and hide button
+            // Row 0: folder chip, History and hide button
             var top = new Grid();
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2) });
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             folderChip = BuildFolderChip();
             top.Children.Add(folderChip);
+            historyButton = new GlassButton(Theme.Glyph(Theme.GlyphHistory, 13, Theme.Fg2), 32, 32, ButtonLook.Plain);
+            historyButton.ToolTip = "History: what you've sent from this folder, and Claude's replies (Ctrl+H)";
+            historyButton.Click += ToggleHistory;
+            Grid.SetColumn(historyButton, 2);
+            top.Children.Add(historyButton);
             var hide = new GlassButton(Theme.Glyph(Theme.GlyphClose, 10, Theme.Fg2), 32, 32, ButtonLook.Plain);
             hide.ToolTip = "Hide (Esc)";
             hide.Click += HideAndRestore;
-            Grid.SetColumn(hide, 2);
+            Grid.SetColumn(hide, 4);
             top.Children.Add(hide);
+            topRow = top;
             g.Children.Add(top);
 
             // Row 2: the text field
@@ -1864,6 +1936,25 @@ namespace ClaudeQuickSend
             ToggleVisible();
         }
 
+        // Opens the box with the History list showing.
+        public void ShowHistory()
+        {
+            ShowFor(null);
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(delegate
+            {
+                if (IsVisible && !hiding && historyMenu == null) OpenHistoryMenu();
+            }));
+        }
+
+        // Puts text in the field, as if you'd typed it, to change and send.
+        public void SetDraft(string text)
+        {
+            CloseHistoryMenu();
+            input.Text = text ?? "";
+            input.Focus();
+            input.CaretIndex = input.Text.Length;
+        }
+
         // Where the glass is on screen, in pixels, while the box is showing.
         public bool TryGetGlassRect(out Native.RECT rect)
         {
@@ -1882,6 +1973,7 @@ namespace ClaudeQuickSend
         {
             if (!IsVisible || hiding) return;
             CloseFolderMenu();
+            CloseHistoryMenu();
             RememberPlace();
             state.Save();
             hiding = true;
@@ -1972,6 +2064,7 @@ namespace ClaudeQuickSend
         {
             if (e.Handled || e.ChangedButton != MouseButton.Left) return;
             CloseFolderMenu();
+            CloseHistoryMenu();
             dragging = true;
             try
             {
@@ -1993,9 +2086,34 @@ namespace ClaudeQuickSend
             if (e.Key == Key.Escape)
             {
                 e.Handled = true;
-                if (folderMenu != null) CloseFolderMenu();
+                if (historyMenu != null) CloseHistoryMenu();
+                else if (folderMenu != null) CloseFolderMenu();
                 else HideAndRestore();
+                return;
             }
+            if (e.Key == Key.H && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
+            {
+                e.Handled = true;
+                if (historyMenu != null) CloseHistoryMenu();
+                else OpenHistoryMenu();
+                return;
+            }
+            // While the History list is open, the arrows and Enter work in it.
+            if (historyMenu == null || historyRows.Count == 0) return;
+            switch (e.Key)
+            {
+                case Key.Down: SelectHistory(historySelected + 1); break;
+                case Key.Up: SelectHistory(historySelected - 1); break;
+                case Key.PageDown: SelectHistory(historySelected + 5); break;
+                case Key.PageUp: SelectHistory(historySelected - 5); break;
+                case Key.Home: SelectHistory(0); break;
+                case Key.End: SelectHistory(historyRows.Count - 1); break;
+                case Key.Enter:
+                    if (historySelected >= 0) OpenFromHistory(historyRows[historySelected].Reply);
+                    break;
+                default: return;
+            }
+            e.Handled = true;
         }
 
         private void OnInputKeyDown(object sender, KeyEventArgs e)
@@ -2091,6 +2209,7 @@ namespace ClaudeQuickSend
             }
             // The click that closed the menu also lands on the chip: don't reopen.
             if (folderMenu != null || (DateTime.UtcNow - menuClosedAt).TotalMilliseconds < 250) return;
+            CloseHistoryMenu();
 
             double width = folderChip.ActualWidth;
             FrameworkElement content = BuildFolderMenu(width);
@@ -2141,8 +2260,9 @@ namespace ClaudeQuickSend
             }
         }
 
-        // A small sheet of the same glass, listing recent folders.
-        private FrameworkElement BuildFolderMenu(double width)
+        // A small sheet of the same glass as the box, for a menu: as wide as
+        // width, plus room for its shadow.
+        private static FrameworkElement MenuGlass(UIElement content, double width)
         {
             var outer = new Grid();
             outer.Width = width + 2 * MenuPad;
@@ -2174,7 +2294,17 @@ namespace ClaudeQuickSend
             rim.BorderBrush = Theme.OuterRim();
             face.Child = sheen;
             sheen.Child = rim;
+            rim.Child = content;
 
+            panel.Children.Add(face);
+            outer.Children.Add(panel);
+            TextOptions.SetTextFormattingMode(outer, TextFormattingMode.Display);
+            return outer;
+        }
+
+        // Listing recent folders.
+        private FrameworkElement BuildFolderMenu(double width)
+        {
             var list = new StackPanel();
             list.Margin = new Thickness(5);
             foreach (string recent in state.Recent)
@@ -2190,12 +2320,7 @@ namespace ClaudeQuickSend
             divider.Margin = new Thickness(10, 4, 10, 4);
             list.Children.Add(divider);
             list.Children.Add(MenuRow(Theme.GlyphFolderOpen, Theme.Fg2, "Choose another folder\u2026", null, BrowseForFolder));
-            rim.Child = list;
-
-            panel.Children.Add(face);
-            outer.Children.Add(panel);
-            TextOptions.SetTextFormattingMode(outer, TextFormattingMode.Display);
-            return outer;
+            return MenuGlass(list, width);
         }
 
         private Border MenuRow(string glyph, Brush glyphBrush, string title, string detail, Action action)
@@ -2256,10 +2381,268 @@ namespace ClaudeQuickSend
 
         private void UseFolder(string folder)
         {
+            CloseHistoryMenu();
             state.UseFolder(folder);
             UpdateFolderChip();
             SetStatus("Folder: " + folder, false, false);
             input.Focus();
+        }
+
+        // ---- History ------------------------------------------------------
+
+        private void ToggleHistory()
+        {
+            // The click that closed the list also lands on the button: don't reopen.
+            if (historyMenu != null || (DateTime.UtcNow - historyClosedAt).TotalMilliseconds < 250)
+            {
+                CloseHistoryMenu();
+                return;
+            }
+            OpenHistoryMenu();
+        }
+
+        // The current folder's messages, newest first, under the top row.
+        private void OpenHistoryMenu()
+        {
+            if (historyMenu != null) return;
+            CloseFolderMenu();
+            double width = topRow.ActualWidth;
+            if (width <= 0) return;
+            FrameworkElement content = BuildHistoryMenu(width);
+            content.Measure(new Size(width + 2 * MenuPad, double.PositiveInfinity));
+            double height = content.DesiredSize.Height;
+
+            // Below the top row if there's room on this display, otherwise above it.
+            bool below = true;
+            try
+            {
+                Point rowBottom = topRow.PointToScreen(new Point(0, topRow.ActualHeight));
+                Native.RECT work = Native.MonitorInfo(Native.MonitorOfWindow(hwnd)).rcWork;
+                double s = Native.MonitorScale(Native.MonitorOfWindow(hwnd));
+                below = rowBottom.Y + (height - MenuPad) * s < work.Bottom;
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            historyMenu = new Popup();
+            historyMenu.AllowsTransparency = true;
+            historyMenu.StaysOpen = false;
+            historyMenu.PopupAnimation = PopupAnimation.Fade;
+            historyMenu.PlacementTarget = topRow;
+            historyMenu.Placement = PlacementMode.Relative;
+            historyMenu.HorizontalOffset = -MenuPad;
+            historyMenu.VerticalOffset = below
+                ? topRow.ActualHeight + 6 - 4
+                : -(height - MenuPad - 8) - 6;
+            historyMenu.Child = content;
+            Popup opened = historyMenu;
+            historyMenu.Closed += delegate
+            {
+                historyClosedAt = DateTime.UtcNow;
+                if (historyMenu == opened)
+                {
+                    historyMenu = null;
+                    historyRows.Clear();
+                    historySelected = -1;
+                }
+                if (IsVisible && !hiding) input.Focus();
+            };
+            historyMenu.IsOpen = true;
+            if (historyRows.Count > 0) SelectHistory(0);
+        }
+
+        private void CloseHistoryMenu()
+        {
+            if (historyMenu != null)
+            {
+                Popup menu = historyMenu;
+                historyMenu = null;
+                menu.IsOpen = false;
+            }
+        }
+
+        private FrameworkElement BuildHistoryMenu(double width)
+        {
+            historyRows.Clear();
+            historySelected = -1;
+            string folder = state.CurrentFolder;
+            var stack = new StackPanel();
+            stack.Margin = new Thickness(5);
+
+            var rows = new StackPanel();
+            List<Reply> replies = string.IsNullOrEmpty(folder) ? new List<Reply>() : History.For(folder, History.MaxShown);
+            int total = string.IsNullOrEmpty(folder) ? 0 : History.Count(folder);
+
+            // What's still to come, newest first: the queue, then what's running.
+            List<Job> waiting = Pending != null ? Pending() : new List<Job>();
+            for (int i = waiting.Count - 1; i >= 0; i--)
+            {
+                if (Paths.SameFolder(waiting[i].Folder, folder)) rows.Children.Add(PendingRow(waiting[i]));
+            }
+            foreach (Reply r in replies) rows.Children.Add(HistoryRowFor(r));
+
+            var caption = new Grid();
+            caption.Margin = new Thickness(10, 5, 10, 5);
+            caption.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            caption.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            TextBlock title = Views.Caption(string.IsNullOrEmpty(folder) ? "HISTORY"
+                : "HISTORY \u00B7 " + Paths.FolderName(folder).ToUpperInvariant());
+            title.TextWrapping = TextWrapping.NoWrap;
+            title.TextTrimming = TextTrimming.CharacterEllipsis;
+            caption.Children.Add(title);
+            if (total > 0)
+            {
+                TextBlock count = Views.Caption(total == 1 ? "1 MESSAGE"
+                    : total > replies.Count ? "LATEST " + replies.Count + " OF " + total
+                    : total + " MESSAGES");
+                count.Margin = new Thickness(10, 0, 0, 0);
+                Grid.SetColumn(count, 1);
+                caption.Children.Add(count);
+            }
+            stack.Children.Add(caption);
+
+            if (rows.Children.Count == 0)
+            {
+                TextBlock none = Views.Text(string.IsNullOrEmpty(folder) ? "Choose a folder first."
+                    : "Nothing sent from " + Paths.FolderName(folder) + " yet.", 13, FontWeights.Normal, Theme.Fg3);
+                none.Margin = new Thickness(10, 4, 10, 10);
+                stack.Children.Add(none);
+            }
+            else
+            {
+                // As tall as the rows, up to about six of them.
+                rows.Measure(new Size(width - 10, double.PositiveInfinity));
+                var scroller = new ScrollViewer();
+                scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
+                scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+                scroller.Focusable = false;
+                scroller.CanContentScroll = false;
+                scroller.Height = Math.Min(380, Math.Ceiling(rows.DesiredSize.Height));
+                scroller.Content = rows;
+                stack.Children.Add(scroller);
+            }
+            return MenuGlass(stack, width);
+        }
+
+        // A message: its status, what you sent, Claude's headline, and when.
+        private Border HistoryRowFor(Reply r)
+        {
+            var fill = new SolidColorBrush(Color.FromArgb(0, 255, 255, 255));
+            var row = new Border();
+            row.CornerRadius = new CornerRadius(11);
+            row.Background = fill;
+            row.Padding = new Thickness(8, 7, 12, 8);
+            row.Cursor = Cursors.Hand;
+
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            FrameworkElement badge = Views.StatusBadge(r, 18);
+            badge.HorizontalAlignment = HorizontalAlignment.Left;
+            badge.Margin = new Thickness(0, 1, 0, 0);
+            g.Children.Add(badge);
+
+            var text = new StackPanel();
+            string sent = OneLine(r.Instruction);
+            TextBlock you = Views.Text(sent.Length > 0 ? sent : "(no instruction recorded)", 13, FontWeights.SemiBold,
+                sent.Length > 0 ? Theme.Fg : Theme.Fg3);
+            Views.MaxLines(you, 2);
+            text.Children.Add(you);
+            TextBlock head = Views.Text(OneLine(r.Headline), 12, FontWeights.Normal, Theme.Fg2);
+            Views.MaxLines(head, 1);
+            head.Margin = new Thickness(0, 2, 0, 0);
+            text.Children.Add(head);
+            TextBlock meta = Views.Text(History.ListMeta(r), 11.5, FontWeights.Normal, Theme.Fg3);
+            Views.MaxLines(meta, 1);
+            meta.Margin = new Thickness(0, 2, 0, 0);
+            text.Children.Add(meta);
+            Grid.SetColumn(text, 1);
+            g.Children.Add(text);
+            row.Child = g;
+
+            var item = new HistoryRow();
+            item.Row = row;
+            item.Fill = fill;
+            item.Reply = r;
+            int index = historyRows.Count;
+            historyRows.Add(item);
+
+            row.MouseEnter += delegate { if (index != historySelected) Anim.Tint(fill, Color.FromArgb(26, 255, 255, 255), 120); };
+            row.MouseLeave += delegate { if (index != historySelected) Anim.Tint(fill, Color.FromArgb(0, 255, 255, 255), 180); };
+            row.MouseLeftButtonDown += (s, e) => { e.Handled = true; };
+            row.MouseLeftButtonUp += (s, e) =>
+            {
+                e.Handled = true;
+                OpenFromHistory(r);
+            };
+            return row;
+        }
+
+        // An instruction still to run: dimmed while queued, pulsing while it runs.
+        private static Border PendingRow(Job job)
+        {
+            var row = new Border();
+            row.Padding = new Thickness(8, 7, 12, 8);
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var dot = new Shapes.Ellipse();
+            dot.Width = 8;
+            dot.Height = 8;
+            dot.Fill = job.Running ? Theme.Accent : Theme.Fg3;
+            dot.HorizontalAlignment = HorizontalAlignment.Left;
+            dot.VerticalAlignment = VerticalAlignment.Top;
+            dot.Margin = new Thickness(5, 6, 0, 0);
+            if (job.Running)
+            {
+                var pulse = new DoubleAnimation(1, 0.25, TimeSpan.FromMilliseconds(750));
+                pulse.AutoReverse = true;
+                pulse.RepeatBehavior = RepeatBehavior.Forever;
+                pulse.EasingFunction = new SineEase();
+                dot.BeginAnimation(OpacityProperty, pulse);
+            }
+            g.Children.Add(dot);
+
+            var text = new StackPanel();
+            TextBlock you = Views.Text(OneLine(job.Instruction ?? job.Text), 13, FontWeights.SemiBold, job.Running ? Theme.Fg : Theme.Fg2);
+            Views.MaxLines(you, 2);
+            text.Children.Add(you);
+            string what = job.Activity;
+            string status = !job.Running ? "Queued"
+                          : string.IsNullOrEmpty(what) ? "Working\u2026"
+                          : what + "\u2026";
+            TextBlock meta = Views.Text(status, 11.5, FontWeights.Normal, job.Running ? Theme.Accent : Theme.Fg3);
+            meta.Margin = new Thickness(0, 2, 0, 0);
+            text.Children.Add(meta);
+            Grid.SetColumn(text, 1);
+            g.Children.Add(text);
+            row.Child = g;
+            return row;
+        }
+
+        private static string OneLine(string text)
+        {
+            return (text ?? "").Replace("\r\n", " ").Replace('\n', ' ').Trim();
+        }
+
+        private void SelectHistory(int index)
+        {
+            if (historyRows.Count == 0) return;
+            index = Math.Max(0, Math.Min(historyRows.Count - 1, index));
+            for (int i = 0; i < historyRows.Count; i++)
+            {
+                Anim.Tint(historyRows[i].Fill, Color.FromArgb((byte)(i == index ? 40 : 0), 255, 255, 255), 90);
+            }
+            historySelected = index;
+            historyRows[index].Row.BringIntoView();
+        }
+
+        private void OpenFromHistory(Reply reply)
+        {
+            CloseHistoryMenu();
+            Action<Reply> handler = OpenHistoryRequested;
+            if (handler != null) Dispatcher.BeginInvoke(new Action(delegate { handler(reply); }));
         }
     }
 

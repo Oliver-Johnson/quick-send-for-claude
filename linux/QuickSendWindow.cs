@@ -1007,7 +1007,7 @@ namespace ClaudeQuickSend
             Views.MaxLines(head, 1);
             head.Margin = new Thickness(0, 2, 0, 0);
             text.Children.Add(head);
-            TextBlock meta = Views.Text(HistoryMeta(r), 11.5, FontWeight.Normal, Look.Fg3);
+            TextBlock meta = Views.Text(History.ListMeta(r), 11.5, FontWeight.Normal, Look.Fg3);
             Views.MaxLines(meta, 1);
             meta.Margin = new Thickness(0, 2, 0, 0);
             text.Children.Add(meta);
@@ -1068,24 +1068,6 @@ namespace ClaudeQuickSend
             return row;
         }
 
-        // "Yesterday 14:32 \u00B7 2 edits", or "needs your answer" for an open question.
-        private static string HistoryMeta(Reply r)
-        {
-            var parts = new List<string>();
-            parts.Add(History.TimeLabel(r.Finished));
-            if (r.RunFailed) parts.Add("didn't finish");
-            else if (r.Format == ReplyFormat.Question) parts.Add(History.QuestionState(r));
-            else if (r.Status == ReplyStatus.Blocked) parts.Add("blocked");
-            else if (r.Status == ReplyStatus.Partial) parts.Add("partly done");
-            if (r.Format == ReplyFormat.Findings && r.Findings.Count > 0)
-            {
-                parts.Add(r.Findings.Count + (r.Findings.Count == 1 ? " finding" : " findings"));
-            }
-            string edits = r.EditSummary();
-            if (edits.Length > 0) parts.Add(edits);
-            return string.Join("  \u00B7  ", parts.ToArray());
-        }
-
         private static string OneLine(string text)
         {
             return (text ?? "").Replace("\r\n", " ").Replace('\n', ' ').Trim();
@@ -1097,7 +1079,7 @@ namespace ClaudeQuickSend
             index = Math.Max(0, Math.Min(historyRows.Count - 1, index));
             for (int i = 0; i < historyRows.Count; i++)
             {
-                historyRows[i].Fill.Color = Color.FromArgb((byte)(i == index ? 40 : 0), 255, 255, 255);
+                Anim.Tint(historyRows[i].Fill, Color.FromArgb((byte)(i == index ? 40 : 0), 255, 255, 255), 90);
             }
             historySelected = index;
             historyRows[index].Row.BringIntoView();

@@ -159,6 +159,25 @@ namespace ClaudeQuickSend
             return IsLatest(reply) ? "needs your answer" : "question";
         }
 
+        // The line under a message in the History list: "Yesterday 14:32 \u00B7
+        // 2 edits", or "14:05 \u00B7 answered" for a question.
+        public static string ListMeta(Reply r)
+        {
+            var parts = new List<string>();
+            parts.Add(TimeLabel(r.Finished));
+            if (r.RunFailed) parts.Add("didn't finish");
+            else if (r.Format == ReplyFormat.Question) parts.Add(QuestionState(r));
+            else if (r.Status == ReplyStatus.Blocked) parts.Add("blocked");
+            else if (r.Status == ReplyStatus.Partial) parts.Add("partly done");
+            if (r.Format == ReplyFormat.Findings && r.Findings.Count > 0)
+            {
+                parts.Add(r.Findings.Count + (r.Findings.Count == 1 ? " finding" : " findings"));
+            }
+            string edits = r.EditSummary();
+            if (edits.Length > 0) parts.Add(edits);
+            return string.Join("  \u00B7  ", parts.ToArray());
+        }
+
         // An instruction has been queued. Call Done when it has finished.
         public static void Queued(Job job)
         {

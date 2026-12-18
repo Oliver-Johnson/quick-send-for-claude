@@ -714,14 +714,18 @@ namespace ClaudeQuickSend
             card.Background = Look.Solid(14, 255, 255, 255);
             card.Padding = new Thickness(RowReach + 2, 7, 12, 8);
             card.Margin = new Thickness(-RowReach, 0, 0, 12);
-            TextBlock t = Views.Text("", 13, FontWeight.Normal, Look.Fg2);
-            var you = new Run("You  ");
-            you.FontWeight = FontWeight.SemiBold;
-            you.Foreground = Look.Fg3;
-            t.Inlines.Add(you);
-            t.Inlines.Add(new Run(sent));
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+            g.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+            TextBlock you = Views.Text("You", 13, FontWeight.SemiBold, Look.Fg3);
+            you.Margin = new Thickness(0, 0, 8, 0);
+            Views.MaxLines(you, 1);
+            g.Children.Add(you);
+            TextBlock t = Views.Text(sent, 13, FontWeight.Normal, Look.Fg2);
             Views.MaxLines(t, 2);
-            card.Child = t;
+            Grid.SetColumn(t, 1);
+            g.Children.Add(t);
+            card.Child = g;
             bool expanded = false;
             card.PointerPressed += (s, e) => { e.Handled = true; };
             card.PointerReleased += (s, e) =>

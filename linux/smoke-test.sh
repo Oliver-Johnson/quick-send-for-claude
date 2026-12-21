@@ -3,7 +3,8 @@
 # Linux-only parts work: it starts, a second copy's --toggle and the
 # Ctrl+Alt+Q shortcut open and hide the box, an instruction typed into the box
 # runs (with a stand-in for claude) and its reply bubble appears, the settings
-# folder is private, and --quit exits. GitHub runs it on every push.
+# folder is private, two boxes work in two folders at once and come back after
+# a restart, and --quit exits. GitHub runs it on every push.
 #
 # Needs Xvfb, xdotool, xdpyinfo, openbox and dbus. On Ubuntu or Debian:
 #   sudo apt install xvfb xdotool x11-utils openbox dbus libsm6 libice6
@@ -38,6 +39,18 @@ wait_until() {
 
 box_visible() { xdotool search --onlyvisible --name '^Quick Send$'; }
 box_hidden() { ! box_visible; }
+box_count() { [ "$(xdotool search --onlyvisible --name '^Quick Send$' 2> /dev/null | wc -l)" = "$1" ]; }
+runs_have() { [ "$(grep -c "^$1 " "$work/runs" 2> /dev/null)" = "$2" ]; }
+# Whether the two boxes' glass (392 x 236) is clear of each other.
+boxes_apart() {
+    local ids x y
+    mapfile -t ids < <(xdotool search --onlyvisible --name '^Quick Send$')
+    [ "${#ids[@]}" = 2 ] || return 1
+    eval "$(xdotool getwindowgeometry --shell "${ids[0]}" | grep -E '^[XY]=')"
+    x=$X y=$Y
+    eval "$(xdotool getwindowgeometry --shell "${ids[1]}" | grep -E '^[XY]=')"
+    [ $((x > X ? x - X : X - x)) -ge 392 ] || [ $((y > Y ? y - Y : Y - y)) -ge 236 ]
+}
 bubble_visible() { xdotool search --onlyvisible --name "^Claude.s reply$"; }
 
 # A private home for the test copy: its settings, its socket, a document
@@ -45,14 +58,20 @@ bubble_visible() { xdotool search --onlyvisible --name "^Claude.s reply$"; }
 export QUICK_SEND_DATA_DIR="$work/data"
 export XDG_RUNTIME_DIR="$work/run"
 export QS_TEST="$work"
-mkdir -p "$work/doc" "$work/run"
+mkdir -p "$work/doc" "$work/doc2" "$work/run"
 chmod 700 "$work/run"
 mkdir -p "$QUICK_SEND_DATA_DIR"
-printf 'place=1,1\nfolder=%s\n' "$work/doc" > "$QUICK_SEND_DATA_DIR/state.txt"
+printf 'place=1,1\nfolder=%s\nfolder=%s\n' "$work/doc" "$work/doc2" > "$QUICK_SEND_DATA_DIR/state.txt"
 cat > "$work/claude" << 'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" > "$QS_TEST/args"
-cat > "$QS_TEST/stdin"
+cat > "$QS_TEST/stdin.$$"
+mv "$QS_TEST/stdin.$$" "$QS_TEST/stdin"
+if [ -e "$QS_TEST/slow" ]; then
+    echo "start $(basename "$PWD") $(cat "$QS_TEST/stdin")" >> "$QS_TEST/runs"
+    sleep 8
+    echo "end $(basename "$PWD")" >> "$QS_TEST/runs"
+fi
 echo '{"type":"result","subtype":"success","is_error":false,"result":"<response format=\"brief\" status=\"done\"><headline>Smoke test done.</headline></response>","num_turns":1,"session_id":"smoke"}'
 EOF
 chmod +x "$work/claude"
@@ -113,8 +132,54 @@ else
     fail "the run's log was written"
 fi
 
+# Two boxes. The new one has the keyboard and takes the folder the first isn't in.
+"$app" --new-box
+if wait_until 10 box_count 2; then pass "--new-box shows a second box"; else fail "--new-box shows a second box"; fi
+sleep 1
+if boxes_apart; then pass "the boxes don't overlap"; else fail "the boxes don't overlap"; fi
+"$app" --toggle
+if wait_until 10 box_hidden; then pass "--toggle hides both"; else fail "--toggle hides both"; fi
+sleep 1
+"$app" --toggle
+if wait_until 10 box_count 2; then pass "--toggle shows both"; else fail "--toggle shows both"; fi
+sleep 1
+if boxes_apart; then pass "they still don't overlap"; else fail "they still don't overlap"; fi
+
+touch "$work/slow"
+xdotool type --delay 30 'alpha'
+xdotool key ctrl+Tab
+sleep 1
+xdotool type --delay 30 'beta'
+xdotool key Return
+if wait_until 10 box_count 1; then pass "sending hides only that box"; else fail "sending hides only that box"; fi
+# The box with alpha still to send may or may not have the keyboard now.
+"$app" --show
+sleep 1
+xdotool key Return
+sleep 0.5
+xdotool key ctrl+Tab
+sleep 0.5
+xdotool key Return
+if wait_until 5 runs_have start 2 && runs_have end 0; then pass "both folders run at once"; else fail "both folders run at once"; fi
+if grep -qx 'start doc beta' "$work/runs" && grep -qx 'start doc2 alpha' "$work/runs"; then
+    pass "each box sent from its own folder, and Ctrl+Tab moved between them"
+else
+    fail "each box sent from its own folder, and Ctrl+Tab moved between them (got: $(cat "$work/runs" 2> /dev/null))"
+fi
+wait_until 20 runs_have end 2
+sleep 1
+
 "$app" --quit
 if wait_until 10 bash -c "! kill -0 $app_pid"; then pass "--quit exits"; else fail "--quit exits"; fi
+
+dbus-run-session -- "$app" --startup >> "$work/app.log" 2>&1 &
+app_pid=$!
+pids+=($app_pid)
+wait_until 30 test -S "$XDG_RUNTIME_DIR/claude-quick-send.sock"
+"$app" --toggle
+if wait_until 10 box_count 2; then pass "both boxes come back after a restart"; else fail "both boxes come back after a restart"; fi
+"$app" --quit
+if wait_until 10 bash -c "! kill -0 $app_pid"; then pass "--quit exits again"; else fail "--quit exits again"; fi
 
 if [ -s "$QUICK_SEND_DATA_DIR/errors.log" ]; then
     fail "nothing in errors.log:"

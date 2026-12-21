@@ -98,6 +98,7 @@ namespace ClaudeQuickSend
             "\n" +
             "  claude-quick-send                 start, or open the box if it's running\n" +
             "  claude-quick-send --toggle        open or hide the box (bind this to a shortcut)\n" +
+            "  claude-quick-send --new-box       open another box, to work in two folders at once\n" +
             "  claude-quick-send --startup       start quietly (used when starting at login)\n" +
             "  claude-quick-send --reply         show Claude's last reply\n" +
             "  claude-quick-send --history       open the box with the folder's History list\n" +
@@ -108,7 +109,7 @@ namespace ClaudeQuickSend
             "  claude-quick-send --setup-shortcut  add the " + Settings.HotkeyLabel + " desktop shortcut (GNOME)\n";
 
         // Commands passed to the copy that's already running.
-        internal static readonly string[] Commands = { "toggle", "show", "reply", "history", "logs", "allowed-tools", "quit",
+        internal static readonly string[] Commands = { "toggle", "show", "new-box", "reply", "history", "logs", "allowed-tools", "quit",
                                                        "size-100", "size-115", "size-130", "size-150" };
 
         // What the copy that starts the app was asked to do once it's up.

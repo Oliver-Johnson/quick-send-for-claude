@@ -31,7 +31,7 @@ Shared by both versions:
 
 | File | What's in it |
 |---|---|
-| `Core.cs` | Paths, the allow-list, remembered folders, running Claude Code for each instruction and writing its log |
+| `Core.cs` | Paths, the allow-list, remembered folders, where boxes go, running Claude Code for each instruction and writing its log |
 | `Replies.cs` | The reply-format instructions given to Claude, reading Claude Code's stream-json output, the edits and their word-level diffs |
 | `History.cs` | The History list: reading replies back from the logs, which options have been sent, and the note an option from an older reply goes with |
 | `Maths.cs` | Reading LaTeX maths and laying it out, including `\ce{...}` and `\SI{...}{...}` |
@@ -50,7 +50,8 @@ Linux (Avalonia, in `linux`):
 |---|---|
 | `Program.cs` | Settings, starting up, commands passed to the running copy, finding Claude Code |
 | `Desktop.cs` | X11 (the shortcut, which window you're in), opening files, start at login, the GNOME shortcut |
-| `TrayApp.cs` | The tray icon, the queue of instructions, what happens when one finishes |
+| `TrayApp.cs` | The tray icon, the shortcut and the list of boxes |
+| `SendBox.cs` | One box's queue of instructions, and what happens when one finishes |
 | `Theme.cs` | Colours, icons, animations, the glass and its buttons |
 | `QuickSendWindow.cs` | The box |
 | `ReplyViews.cs` | The bubble, the panel and the Markdown they show |

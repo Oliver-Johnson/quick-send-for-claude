@@ -18,6 +18,10 @@
 // the headline, and a panel shows the rest, including the exact before and
 // after of every edit, read from Claude Code's stream-json output.
 //
+// There can be several boxes, each with its own folder, queue and replies, so
+// Claude can work in more than one folder at once. TrayApp looks after them;
+// SendBox is one of them.
+//
 // The box is WPF built in code (no XAML), styled as smoked glass with a bright
 // rim, a soft shadow and springy buttons. It opens on the
 // display you're working on, at the same spot on each display.
@@ -127,7 +131,8 @@ namespace ClaudeQuickSend
                 if (!createdNew)
                 {
                     MessageBox.Show("Claude Quick Send is already running. Press " + Settings.HotkeyLabel +
-                        " or click its tray icon to open it.", "Claude Quick Send",
+                        " or click its tray icon to open it.\n\nTo work in two folders at once, open a second box: click the " +
+                        "folder at the top of the box, then \"Open another box\".", "Claude Quick Send",
                         MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
                 }
@@ -399,53 +404,60 @@ namespace ClaudeQuickSend
     }
 
     // -----------------------------------------------------------------------
-    // Tray icon, queue and background worker
+    // The tray icon, the shortcut and the boxes
     // -----------------------------------------------------------------------
-    internal sealed class TrayApp : IDisposable, IReplyHost
+    internal sealed class TrayApp : IDisposable
     {
+        public const int MaxBoxes = 6;
+
+        private const int HotkeyId = 0x5153;
+        private static readonly IntPtr MessageOnly = new IntPtr(-3); // HWND_MESSAGE
+
         private readonly Forms.NotifyIcon tray;
         private readonly Forms.ContextMenuStrip menu;
         private readonly Drawing.Icon trayIcon;
         private readonly IntPtr trayIconHandle;
-        private readonly AppState state;
-        private readonly QuickSendWindow box;
-        private readonly Forms.ToolStripMenuItem startupItem;
-        private readonly BlockingCollection<Job> queue = new BlockingCollection<Job>();
-        private readonly Thread worker;
-
-        private int pending;               // queued + running
-        private volatile Job current;      // the one running now
-        private string lastResult;
-        private bool lastResultIsError;
-        private string lastLog;
-        private Reply lastReply;
-        private ReplyBubble bubble;
-        private ReplyPanel panel;
+        private readonly Forms.ToolStripMenuItem startupItem, newBoxItem;
+        private readonly HwndSource hotkeyWindow;
+        private readonly bool hotkeyRegistered;
+        private readonly List<SendBox> boxes = new List<SendBox>();
+        private SendBox active;            // the one used last
         private bool disposed;
+
+        // The log of the last instruction to finish, in any box.
+        public string LatestLog;
 
         public TrayApp(bool quietStart)
         {
-            state = AppState.Load();
-            box = new QuickSendWindow(state);
-            box.SendRequested += OnSendRequested;
-            box.OpenReplyRequested += ShowLastReply;
-            box.OpenHistoryRequested += delegate(Reply reply) { ShowPanel(reply); };
-            box.Pending = PendingJobs;
-            box.Opened += delegate
+            // Each box that was open last time has its own file.
+            for (int slot = 1; slot <= MaxBoxes; slot++)
             {
-                if (bubble != null) bubble.Reposition(); // out of the box's way
-            };
-            box.Initialise(); // creates the window handle and registers the shortcut
+                string file = StateFile(slot);
+                if (File.Exists(file)) AddBox(AppState.Load(file), slot);
+            }
+            if (boxes.Count == 0) AddBox(AppState.Load(StateFile(1)), 1);
+            active = boxes[0];
+
+            // The shortcut opens every box, so it belongs to none of them.
+            var p = new HwndSourceParameters("ClaudeQuickSendHotkey", 0, 0);
+            p.WindowStyle = 0;
+            p.ParentWindow = MessageOnly;
+            hotkeyWindow = new HwndSource(p);
+            hotkeyWindow.AddHook(HotkeyProc);
+            hotkeyRegistered = Native.RegisterHotKey(hotkeyWindow.Handle, HotkeyId,
+                Settings.HotkeyModifiers | Native.MOD_NOREPEAT, Settings.HotkeyKey);
 
             menu = new Forms.ContextMenuStrip();
             var title = new Forms.ToolStripMenuItem("Claude Quick Send");
             title.Enabled = false;
-            var openItem = new Forms.ToolStripMenuItem("Open", null, delegate { box.ToggleVisible(); });
+            var openItem = new Forms.ToolStripMenuItem("Open", null, delegate { ToggleBoxes(); });
             openItem.ShortcutKeyDisplayString = Settings.HotkeyLabel;
-            var replyItem = new Forms.ToolStripMenuItem("Show last reply", null, delegate { ShowLastReply(); });
-            var historyItem = new Forms.ToolStripMenuItem("History\u2026", null, delegate { box.ShowHistory(); });
+            newBoxItem = new Forms.ToolStripMenuItem("Open another box", null, delegate { OpenAnother(active); });
+            newBoxItem.ToolTipText = "A second box with its own folder, so Claude can work in both at once.";
+            var replyItem = new Forms.ToolStripMenuItem("Show last reply", null, delegate { active.ShowLastReply(); });
+            var historyItem = new Forms.ToolStripMenuItem("History\u2026", null, delegate { active.Window.ShowHistory(); });
             historyItem.ToolTipText = "What you've sent from the box's folder, and Claude's replies.";
-            var logItem = new Forms.ToolStripMenuItem("Open latest log", null, delegate { OpenLatestLog(); });
+            var logItem = new Forms.ToolStripMenuItem("Open latest log", null, delegate { OpenLogFile(LatestLog); });
             var logsItem = new Forms.ToolStripMenuItem("Open logs folder", null, delegate { OpenLogsFolder(); });
             var allowedItem = new Forms.ToolStripMenuItem("Allowed tools\u2026", null, delegate { OpenAllowedTools(); });
             allowedItem.ToolTipText = "Tools added with the reply panel's Allow button. Delete a line to take one back.";
@@ -454,25 +466,25 @@ namespace ClaudeQuickSend
             var exitItem = new Forms.ToolStripMenuItem("Exit", null, delegate { TryExit(); });
             menu.Items.AddRange(new Forms.ToolStripItem[]
             {
-                title, new Forms.ToolStripSeparator(), openItem, replyItem, historyItem, logItem, logsItem, allowedItem, startupItem,
-                new Forms.ToolStripSeparator(), exitItem
+                title, new Forms.ToolStripSeparator(), openItem, newBoxItem, replyItem, historyItem, logItem, logsItem,
+                allowedItem, startupItem, new Forms.ToolStripSeparator(), exitItem
             });
+            menu.Opening += delegate { newBoxItem.Enabled = CanOpenAnother; };
 
             trayIconHandle = CreateTrayIconHandle();
             trayIcon = Drawing.Icon.FromHandle(trayIconHandle);
 
             tray = new Forms.NotifyIcon();
             tray.Icon = trayIcon;
-            tray.Text = "Claude Quick Send";
             tray.ContextMenuStrip = menu;
             tray.Visible = true;
             tray.MouseClick += (s, e) =>
             {
-                if (e.Button == Forms.MouseButtons.Left) box.ToggleVisible();
+                if (e.Button == Forms.MouseButtons.Left) ToggleBoxes();
             };
-            tray.BalloonTipClicked += delegate { OpenLatestLog(); };
+            tray.BalloonTipClicked += delegate { OpenLogFile(LatestLog); };
 
-            if (!box.HotkeyRegistered)
+            if (!hotkeyRegistered)
             {
                 tray.ShowBalloonTip(6000, "Shortcut unavailable",
                     Settings.HotkeyLabel + " is already used by another app. Click this tray icon to open the box, " +
@@ -484,279 +496,162 @@ namespace ClaudeQuickSend
                     "Press " + Settings.HotkeyLabel + " to send Claude an instruction.", Forms.ToolTipIcon.None);
             }
 
-            worker = new Thread(WorkerLoop);
-            worker.IsBackground = true;
-            worker.Name = "ClaudeRunner";
-            worker.Start();
-
-            UpdateStatus();
+            UpdateTip();
         }
 
-        // ---- jobs ---------------------------------------------------------
-
-        private void OnSendRequested(Job job)
+        private IntPtr HotkeyProc(IntPtr h, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            job.Progress = delegate { Post(UpdateStatus); };
-            History.Queued(job);
-            Interlocked.Increment(ref pending);
-            queue.Add(job);
-            UpdateStatus();
+            if (msg == Native.WM_HOTKEY && wParam.ToInt32() == HotkeyId)
+            {
+                handled = true;
+                ToggleBoxes();
+            }
+            return IntPtr.Zero;
         }
 
-        // What's running now, then what's queued, in order (for the History list).
-        private List<Job> PendingJobs()
+        // ---- the boxes ------------------------------------------------------
+
+        public List<SendBox> Boxes
+        {
+            get { return boxes; }
+        }
+
+        public bool CanOpenAnother
+        {
+            get { return boxes.Count < MaxBoxes; }
+        }
+
+        // state.txt for the first box, as before there could be more than
+        // one, then state-2.txt and so on.
+        private static string StateFile(int slot)
+        {
+            return slot == 1 ? Paths.StateFile : Path.Combine(Paths.DataDir, "state-" + slot + ".txt");
+        }
+
+        private SendBox AddBox(AppState state, int slot)
+        {
+            var added = new SendBox(this, state, slot);
+            added.Window.Activated += delegate { active = added; };
+            boxes.Add(added);
+            return added;
+        }
+
+        // Shows every box, with the one used last ready to type in; or hides
+        // them all if you're in one of them.
+        public void ToggleBoxes()
+        {
+            IntPtr foreground = Native.GetForegroundWindow();
+            bool hide = active.Window.IsActiveBox(foreground);
+            // The one used last goes last, so it ends up with the keyboard
+            // (or, hiding, says which window gets it back).
+            var order = new List<SendBox>(boxes);
+            order.Remove(active);
+            order.Add(active);
+            foreach (SendBox b in order)
+            {
+                if (hide) b.Window.HideAndRestore();
+                else b.Window.ShowBox(foreground, b == order[order.Count - 1]);
+            }
+        }
+
+        // Ctrl+Tab: on to the next box, opening it if it's hidden.
+        public void Next(SendBox from)
+        {
+            if (boxes.Count < 2) return;
+            SendBox to = boxes[(boxes.IndexOf(from) + 1) % boxes.Count];
+            to.Window.ShowBox(Native.GetForegroundWindow(), true);
+        }
+
+        // A new box beside this one. It starts in the most recent folder that
+        // no other box is using.
+        public void OpenAnother(SendBox beside)
+        {
+            if (!CanOpenAnother) return;
+            int slot = 1;
+            while (boxes.Exists(delegate(SendBox b) { return b.Slot == slot; })) slot++;
+
+            var state = new AppState(StateFile(slot));
+            state.TrackChanges = beside.State.TrackChanges;
+            state.Recent.AddRange(beside.State.Recent);
+            string free = state.Recent.Find(delegate(string folder)
+            {
+                return !boxes.Exists(delegate(SendBox b) { return Paths.SameFolder(b.State.CurrentFolder, folder); });
+            });
+            if (free != null) state.UseFolder(free);
+
+            var others = new List<QuickSendWindow>();
+            foreach (SendBox b in boxes) others.Add(b.Window);
+            SendBox added = AddBox(state, slot);
+            added.Window.PlaceBeside(beside.Window, others);
+            state.Save();
+            IntPtr foreground = Native.GetForegroundWindow();
+            beside.Window.ShowBox(foreground, false);
+            added.Window.ShowBox(foreground, true);
+            UpdateTip();
+        }
+
+        // Closes a box for good. What was sent from it stays in History.
+        public void CloseBox(SendBox box)
+        {
+            if (boxes.Count < 2) return;
+            if (box.PendingCount > 0)
+            {
+                box.Window.SetStatus("Claude is still working here. Close it once that's done.", false, true);
+                return;
+            }
+            boxes.Remove(box);
+            if (active == box) active = boxes[0];
+            box.Close();
+            try
+            {
+                File.Delete(StateFile(box.Slot));
+            }
+            catch (Exception ex)
+            {
+                Program.Log(ex);
+            }
+            UpdateTip();
+        }
+
+        // A folder chosen in one box is listed in the others too.
+        public void FolderUsed(SendBox by, string folder)
+        {
+            foreach (SendBox b in boxes)
+            {
+                if (b != by) b.State.Remember(folder);
+            }
+        }
+
+        // What's running and queued in every box (for the History list, as
+        // two boxes can be in the same folder).
+        public List<Job> PendingJobs()
         {
             var list = new List<Job>();
-            Job running = current;
-            if (running != null) list.Add(running);
-            foreach (Job job in queue.ToArray())
-            {
-                if (job != running) list.Add(job);
-            }
+            foreach (SendBox b in boxes) b.AddPending(list);
             return list;
         }
 
-        private void WorkerLoop()
+        // The tray icon's tooltip: what the box that's working says, or the
+        // one used last.
+        public void UpdateTip()
         {
-            foreach (Job job in queue.GetConsumingEnumerable())
+            if (disposed || tray == null || active == null) return;
+            int busy = 0;
+            string text = active.StatusText;
+            foreach (SendBox b in boxes)
             {
-                current = job;
-                job.Running = true;
-                Post(UpdateStatus);
-                try
-                {
-                    ClaudeRunner.Run(job);
-                }
-                catch (Exception)
-                {
-                    job.ExitCode = -1;
-                }
-                job.Running = false;
-                current = null;
-                Interlocked.Decrement(ref pending);
-                Job done = job;
-                Post(delegate { OnJobFinished(done); });
+                if (b.PendingCount == 0) continue;
+                if (++busy == 1) text = b.StatusText;
             }
-        }
-
-        private void OnJobFinished(Job job)
-        {
-            if (job.LogPath != null) lastLog = job.LogPath;
-            string name = Paths.FolderName(job.Folder);
-            Reply reply = job.Reply ?? new Reply();
-            reply.Folder = job.Folder;
-            reply.LogPath = job.LogPath;
-            reply.Finished = DateTime.Now;
-
-            if (job.ExitCode == 0)
-            {
-                lastResult = "Done in " + name + " at " + DateTime.Now.ToString("HH:mm");
-                lastResultIsError = false;
-            }
-            else
-            {
-                lastResultIsError = true;
-                reply.Status = ReplyStatus.Failed;
-                reply.Options.Clear();
-                reply.Suggestions.Clear();
-                if (job.Problem == JobProblem.NotFound)
-                {
-                    lastResult = "Couldn't find Claude Code. Click Reply.";
-                    reply.Format = ReplyFormat.Brief;
-                    reply.Headline = "Couldn't find Claude Code on this PC.";
-                    reply.Details = "Install it, or set Settings.ClaudePath to the full path of claude.exe and rebuild. " +
-                                    "The log has the details.";
-                }
-                else if (job.Problem == JobProblem.SignIn)
-                {
-                    lastResult = "Claude Code needs you to sign in. Click Reply.";
-                    reply.Format = ReplyFormat.Brief;
-                    reply.Headline = "Claude Code needs you to sign in.";
-                    reply.Details = "The log has the command to run in PowerShell. Then send the instruction again.";
-                }
-                else
-                {
-                    lastResult = "Failed in " + name + ". Click Reply.";
-                    if (!reply.Structured || reply.Headline.Length == 0)
-                    {
-                        reply.Headline = "The instruction in " + name + " didn't finish cleanly.";
-                    }
-                }
-            }
-            lastReply = reply;
-            ReplyLog.AppendData(reply); // History reads it back from the log
-            History.Done(job);
-            if (job.ExitCode != 0 || Settings.NotifyWhenDone) ShowBubble(reply);
-            UpdateStatus();
-        }
-
-        private void UpdateStatus()
-        {
-            if (disposed) return;
-            Job running = current;
-            int n = pending;
-            string text;
-            bool busy = false, error = false;
-            if (running != null)
-            {
-                // "Thesis: editing intro.tex..." once Claude is under way.
-                string what = running.Activity;
-                string name = Paths.FolderName(running.Folder);
-                text = (string.IsNullOrEmpty(what)
-                           ? "Working in " + name
-                           : name + ": " + char.ToLowerInvariant(what[0]) + what.Substring(1)) + "\u2026" +
-                       (n > 1 ? "  (+" + (n - 1) + " queued)" : "");
-                busy = true;
-            }
-            else if (n > 0)
-            {
-                text = "Starting\u2026";
-                busy = true;
-            }
-            else if (lastResult != null)
-            {
-                text = lastResult;
-                error = lastResultIsError;
-            }
-            else
-            {
-                text = "Ready";
-            }
-            box.SetStatus(text, busy, error);
-
+            if (busy > 1) text = "working in " + busy + " boxes\u2026";
             string tip = "Claude Quick Send: " + text;
             if (tip.Length > 63) tip = tip.Substring(0, 60) + "...";
             tray.Text = tip;
         }
 
-        private void Post(Action action)
-        {
-            try
-            {
-                box.Dispatcher.BeginInvoke(action);
-            }
-            catch (Exception)
-            {
-            }
-        }
+        // ---- logs and allowed tools ------------------------------------------
 
-        // ---- replies (IReplyHost) ------------------------------------------
-
-        public AppState State
-        {
-            get { return state; }
-        }
-
-        private void ShowBubble(Reply reply)
-        {
-            if (bubble != null) bubble.FadeAway();
-            var shown = new ReplyBubble(reply, this);
-            bubble = shown;
-            shown.Closed += delegate
-            {
-                if (bubble == shown) bubble = null;
-            };
-            shown.Open();
-        }
-
-        private void ShowLastReply()
-        {
-            Reply reply = lastReply ?? History.Newest(); // the newest log, after a restart
-            if (reply != null) ShowPanel(reply);
-            else OpenLatestLog();
-        }
-
-        public void ShowPanel(Reply reply)
-        {
-            ShowPanel(reply, null);
-        }
-
-        // Shows a reply in the panel. Stepping from one panel to the next
-        // keeps it where you moved it.
-        public void ShowPanel(Reply reply, ReplyPanel replacing)
-        {
-            if (bubble != null) bubble.FadeAway();
-            if (panel != null && panel != replacing) panel.FadeAway();
-            if (box.IsVisible) box.HideAndRestore();
-            var shown = new ReplyPanel(reply, this);
-            if (replacing != null) shown.TakePlaceOf(replacing);
-            panel = shown;
-            shown.Closed += delegate
-            {
-                if (panel == shown) panel = null;
-            };
-            shown.Open();
-            // Only once the new one has the keyboard, so it doesn't go back
-            // to what you were reading in between.
-            if (replacing != null) replacing.Close();
-        }
-
-        public void OpenLog(Reply reply)
-        {
-            OpenLogFile(reply != null && reply.LogPath != null ? reply.LogPath : lastLog);
-        }
-
-        // An option or a suggested next step, sent as a new instruction in the
-        // same folder and session. From a reply that isn't the latest, it says
-        // which reply it follows, since the session has moved on.
-        public void SendFollowUp(Reply reply, string instruction)
-        {
-            if (reply.Folder == null || !Directory.Exists(reply.Folder))
-            {
-                box.SetStatus("That folder no longer exists.", false, true);
-                return;
-            }
-            var job = new Job();
-            job.Folder = reply.Folder;
-            job.Instruction = instruction;
-            job.Text = History.IsLatest(reply) ? instruction : History.WithContext(reply, instruction);
-            job.Follows = reply.LogPath != null ? Path.GetFileName(reply.LogPath) : null;
-            job.Continue = true;
-            OnSendRequested(job);
-        }
-
-        public void AnswerInBox(Reply reply)
-        {
-            box.ShowFor(reply.Folder);
-        }
-
-        // Puts what you sent back in the box, to change and send again.
-        public void EditInBox(Reply reply)
-        {
-            box.ShowFor(reply.Folder);
-            box.SetDraft(reply.Instruction);
-        }
-
-        public bool TryGetBoxRect(out Native.RECT rect)
-        {
-            return box.TryGetGlassRect(out rect);
-        }
-
-        public void AllowTools(List<string> rules)
-        {
-            Permissions.Add(rules);
-        }
-
-        private static void OpenAllowedTools()
-        {
-            try
-            {
-                Permissions.EnsureFile();
-                Process.Start("notepad.exe", "\"" + Permissions.FilePath + "\"");
-            }
-            catch (Exception)
-            {
-            }
-        }
-
-        // ---- logs ---------------------------------------------------------
-
-        private void OpenLatestLog()
-        {
-            OpenLogFile(lastLog);
-        }
-
-        private static void OpenLogFile(string path)
+        public static void OpenLogFile(string path)
         {
             if (path == null || !File.Exists(path))
             {
@@ -772,12 +667,24 @@ namespace ClaudeQuickSend
             }
         }
 
-        private static void OpenLogsFolder()
+        public static void OpenLogsFolder()
         {
             try
             {
                 Directory.CreateDirectory(Paths.LogDir);
                 Process.Start("explorer.exe", "\"" + Paths.LogDir + "\"");
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private static void OpenAllowedTools()
+        {
+            try
+            {
+                Permissions.EnsureFile();
+                Process.Start("notepad.exe", "\"" + Permissions.FilePath + "\"");
             }
             catch (Exception)
             {
@@ -828,17 +735,21 @@ namespace ClaudeQuickSend
 
         private void TryExit()
         {
+            int pending = 0;
+            foreach (SendBox b in boxes) pending += b.PendingCount;
             if (pending > 0)
             {
                 MessageBoxResult answer = MessageBox.Show(
-                    "Claude is still working on an instruction. If you exit now, the current one carries on " +
-                    "in the background but anything queued after it is dropped, and you won't be notified.\n\nExit anyway?",
+                    "Claude is still working. If you exit now, what's running carries on in the background " +
+                    "but anything queued after it is dropped, and you won't be notified.\n\nExit anyway?",
                     "Claude Quick Send", MessageBoxButton.YesNo, MessageBoxImage.Question);
                 if (answer != MessageBoxResult.Yes) return;
             }
-            queue.CompleteAdding();
-            box.SaveState();
-            box.Shutdown();
+            foreach (SendBox b in boxes)
+            {
+                b.Window.SaveState();
+                b.Close();
+            }
             tray.Visible = false;
             Application.Current.Shutdown();
         }
@@ -847,6 +758,8 @@ namespace ClaudeQuickSend
         {
             if (disposed) return;
             disposed = true;
+            if (hotkeyRegistered) Native.UnregisterHotKey(hotkeyWindow.Handle, HotkeyId);
+            hotkeyWindow.Dispose();
             tray.Visible = false;
             tray.Dispose();
             menu.Dispose();
@@ -905,6 +818,362 @@ namespace ClaudeQuickSend
     }
 
     // -----------------------------------------------------------------------
+    // One box: its window, its queue and the worker that runs it, and its
+    // bubble and panel
+    // -----------------------------------------------------------------------
+    internal sealed class SendBox : IReplyHost
+    {
+        public readonly int Slot;          // which state file it has
+
+        private readonly TrayApp app;
+        private readonly AppState state;
+        private readonly QuickSendWindow box;
+        private readonly BlockingCollection<Job> queue = new BlockingCollection<Job>();
+
+        private int pending;               // queued + running
+        private volatile Job current;      // the one running now
+        private string lastResult;
+        private bool lastResultIsError;
+        private string lastLog;
+        private Reply lastReply;
+        private ReplyBubble bubble;
+        private ReplyPanel panel;
+        private bool closed;
+
+        public SendBox(TrayApp app, AppState state, int slot)
+        {
+            this.app = app;
+            this.state = state;
+            Slot = slot;
+            StatusText = "Ready";
+            box = new QuickSendWindow(state);
+            box.SendRequested += OnSendRequested;
+            box.OpenReplyRequested += ShowLastReply;
+            box.OpenHistoryRequested += delegate(Reply reply) { ShowPanel(reply); };
+            box.Pending = app.PendingJobs;
+            box.Opened += delegate
+            {
+                if (bubble != null) bubble.Reposition(); // out of the box's way
+            };
+            box.FolderUsed += delegate(string folder) { app.FolderUsed(this, folder); };
+            box.NextBoxRequested += delegate { app.Next(this); };
+            box.AnotherBoxRequested += delegate { app.OpenAnother(this); };
+            box.CloseBoxRequested += delegate { app.CloseBox(this); };
+            box.CanOpenAnother = delegate { return app.CanOpenAnother; };
+            box.CanCloseBox = delegate { return app.Boxes.Count > 1; };
+            box.Initialise(); // creates the window handle
+
+            var worker = new Thread(WorkerLoop);
+            worker.IsBackground = true;
+            worker.Name = "ClaudeRunner" + slot;
+            worker.Start();
+
+            UpdateStatus();
+        }
+
+        public QuickSendWindow Window
+        {
+            get { return box; }
+        }
+
+        public int PendingCount
+        {
+            get { return pending; }
+        }
+
+        public string StatusText { get; private set; }
+
+        public void Close()
+        {
+            closed = true;
+            queue.CompleteAdding();
+            if (bubble != null) bubble.Close();
+            if (panel != null) panel.Close();
+            box.Shutdown();
+        }
+
+        // ---- jobs ---------------------------------------------------------
+
+        private void OnSendRequested(Job job)
+        {
+            job.Progress = delegate { Post(UpdateStatus); };
+            History.Queued(job);
+            Interlocked.Increment(ref pending);
+            queue.Add(job);
+            UpdateStatus();
+        }
+
+        // Adds what's running now, then what's queued, in order.
+        public void AddPending(List<Job> list)
+        {
+            Job running = current;
+            if (running != null) list.Add(running);
+            foreach (Job job in queue.ToArray())
+            {
+                if (job != running) list.Add(job);
+            }
+        }
+
+        private void WorkerLoop()
+        {
+            foreach (Job job in queue.GetConsumingEnumerable())
+            {
+                current = job;
+                object folder = ClaudeRunner.FolderLock(job.Folder);
+                bool entered = false;
+                try
+                {
+                    Monitor.TryEnter(folder, ref entered);
+                    if (!entered)
+                    {
+                        job.Activity = "Waiting for another box";
+                        Post(UpdateStatus);
+                        Monitor.Enter(folder, ref entered);
+                        job.Activity = null;
+                    }
+                    job.Running = true;
+                    Post(UpdateStatus);
+                    ClaudeRunner.Run(job);
+                }
+                catch (Exception)
+                {
+                    job.ExitCode = -1;
+                }
+                finally
+                {
+                    if (entered) Monitor.Exit(folder);
+                }
+                job.Running = false;
+                current = null;
+                Interlocked.Decrement(ref pending);
+                Job done = job;
+                Post(delegate { OnJobFinished(done); });
+            }
+        }
+
+        private void OnJobFinished(Job job)
+        {
+            if (job.LogPath != null)
+            {
+                lastLog = job.LogPath;
+                app.LatestLog = job.LogPath;
+            }
+            string name = Paths.FolderName(job.Folder);
+            Reply reply = job.Reply ?? new Reply();
+            reply.Folder = job.Folder;
+            reply.LogPath = job.LogPath;
+            reply.Finished = DateTime.Now;
+
+            if (job.ExitCode == 0)
+            {
+                lastResult = "Done in " + name + " at " + DateTime.Now.ToString("HH:mm");
+                lastResultIsError = false;
+            }
+            else
+            {
+                lastResultIsError = true;
+                reply.Status = ReplyStatus.Failed;
+                reply.Options.Clear();
+                reply.Suggestions.Clear();
+                if (job.Problem == JobProblem.NotFound)
+                {
+                    lastResult = "Couldn't find Claude Code. Click Reply.";
+                    reply.Format = ReplyFormat.Brief;
+                    reply.Headline = "Couldn't find Claude Code on this PC.";
+                    reply.Details = "Install it, or set Settings.ClaudePath to the full path of claude.exe and rebuild. " +
+                                    "The log has the details.";
+                }
+                else if (job.Problem == JobProblem.SignIn)
+                {
+                    lastResult = "Claude Code needs you to sign in. Click Reply.";
+                    reply.Format = ReplyFormat.Brief;
+                    reply.Headline = "Claude Code needs you to sign in.";
+                    reply.Details = "The log has the command to run in PowerShell. Then send the instruction again.";
+                }
+                else
+                {
+                    lastResult = "Failed in " + name + ". Click Reply.";
+                    if (!reply.Structured || reply.Headline.Length == 0)
+                    {
+                        reply.Headline = "The instruction in " + name + " didn't finish cleanly.";
+                    }
+                }
+            }
+            lastReply = reply;
+            ReplyLog.AppendData(reply); // History reads it back from the log
+            History.Done(job);
+            if (job.ExitCode != 0 || Settings.NotifyWhenDone) ShowBubble(reply);
+            UpdateStatus();
+        }
+
+        private void UpdateStatus()
+        {
+            if (closed) return;
+            Job running = current;
+            int n = pending;
+            string text;
+            bool busy = false, error = false;
+            if (running != null)
+            {
+                // "Thesis: editing intro.tex..." once Claude is under way.
+                string what = running.Activity;
+                string name = Paths.FolderName(running.Folder);
+                text = (string.IsNullOrEmpty(what)
+                           ? "Working in " + name
+                           : name + ": " + char.ToLowerInvariant(what[0]) + what.Substring(1)) + "\u2026" +
+                       (n > 1 ? "  (+" + (n - 1) + " queued)" : "");
+                busy = true;
+            }
+            else if (n > 0)
+            {
+                text = "Starting\u2026";
+                busy = true;
+            }
+            else if (lastResult != null)
+            {
+                text = lastResult;
+                error = lastResultIsError;
+            }
+            else
+            {
+                text = "Ready";
+            }
+            box.SetStatus(text, busy, error);
+
+            StatusText = text;
+            app.UpdateTip();
+        }
+
+        private void Post(Action action)
+        {
+            try
+            {
+                box.Dispatcher.BeginInvoke(action);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        // ---- replies (IReplyHost) ------------------------------------------
+
+        public AppState State
+        {
+            get { return state; }
+        }
+
+        private void ShowBubble(Reply reply)
+        {
+            if (bubble != null) bubble.FadeAway();
+            var shown = new ReplyBubble(reply, this);
+            bubble = shown;
+            shown.Closed += delegate
+            {
+                if (bubble == shown) bubble = null;
+            };
+            shown.Open();
+        }
+
+        public void ShowLastReply()
+        {
+            Reply reply = lastReply;
+            if (reply == null)
+            {
+                // After a restart, the newest log: with several boxes, the
+                // newest from this one's folder.
+                if (app.Boxes.Count == 1)
+                {
+                    reply = History.Newest();
+                }
+                else
+                {
+                    List<Reply> newest = History.For(state.CurrentFolder, 1);
+                    if (newest.Count == 0)
+                    {
+                        box.SetStatus("No replies in this folder yet.", false, false);
+                        box.ShowFor(null);
+                        return;
+                    }
+                    reply = newest[0];
+                }
+            }
+            if (reply != null) ShowPanel(reply);
+            else TrayApp.OpenLogFile(lastLog);
+        }
+
+        public void ShowPanel(Reply reply)
+        {
+            ShowPanel(reply, null);
+        }
+
+        // Shows a reply in the panel. Stepping from one panel to the next
+        // keeps it where you moved it.
+        public void ShowPanel(Reply reply, ReplyPanel replacing)
+        {
+            if (bubble != null) bubble.FadeAway();
+            if (panel != null && panel != replacing) panel.FadeAway();
+            if (box.IsVisible) box.HideAndRestore();
+            var shown = new ReplyPanel(reply, this);
+            if (replacing != null) shown.TakePlaceOf(replacing);
+            panel = shown;
+            shown.Closed += delegate
+            {
+                if (panel == shown) panel = null;
+            };
+            shown.Open();
+            // Only once the new one has the keyboard, so it doesn't go back
+            // to what you were reading in between.
+            if (replacing != null) replacing.Close();
+        }
+
+        public void OpenLog(Reply reply)
+        {
+            TrayApp.OpenLogFile(reply != null && reply.LogPath != null ? reply.LogPath : lastLog);
+        }
+
+        // An option or a suggested next step, sent as a new instruction in the
+        // same folder and session. From a reply that isn't the latest, it says
+        // which reply it follows, since the session has moved on.
+        public void SendFollowUp(Reply reply, string instruction)
+        {
+            if (reply.Folder == null || !Directory.Exists(reply.Folder))
+            {
+                box.SetStatus("That folder no longer exists.", false, true);
+                return;
+            }
+            var job = new Job();
+            job.Folder = reply.Folder;
+            job.Instruction = instruction;
+            job.Text = History.IsLatest(reply) ? instruction : History.WithContext(reply, instruction);
+            job.Follows = reply.LogPath != null ? Path.GetFileName(reply.LogPath) : null;
+            job.Continue = true;
+            OnSendRequested(job);
+        }
+
+        public void AnswerInBox(Reply reply)
+        {
+            box.ShowFor(reply.Folder);
+        }
+
+        // Puts what you sent back in the box, to change and send again.
+        public void EditInBox(Reply reply)
+        {
+            box.ShowFor(reply.Folder);
+            box.SetDraft(reply.Instruction);
+        }
+
+        public bool TryGetBoxRect(out Native.RECT rect)
+        {
+            return box.TryGetGlassRect(out rect);
+        }
+
+        public void AllowTools(List<string> rules)
+        {
+            Permissions.Add(rules);
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // Colours, fonts and glass brushes
     // -----------------------------------------------------------------------
     internal static class Theme
@@ -938,6 +1207,7 @@ namespace ClaudeQuickSend
         public const string GlyphReply = "\uE8BD";
         public const string GlyphCheck = "\uE73E";
         public const string GlyphHistory = "\uE81C";
+        public const string GlyphNewBox = "\uE8A7";
 
         public static SolidColorBrush Solid(byte a, byte r, byte g, byte b)
         {
@@ -1468,6 +1738,11 @@ namespace ClaudeQuickSend
         public event Action OpenReplyRequested;
         public event Action<Reply> OpenHistoryRequested;
         public event Action Opened;
+        public event Action<string> FolderUsed;
+        public event Action NextBoxRequested, AnotherBoxRequested, CloseBoxRequested;
+
+        // Which of "Open another box" and "Close this box" the folder menu has.
+        public Func<bool> CanOpenAnother, CanCloseBox;
 
         // What's running now and what's queued, for the History list.
         public Func<List<Job>> Pending;
@@ -1484,13 +1759,18 @@ namespace ClaudeQuickSend
         // How see-through Send is while there's nothing to send.
         private const double EmptySendOpacity = 0.55;
 
-        private const int HotkeyId = 0x5153;
+        // Gap between two boxes side by side.
+        private const double BoxGap = 12;
+
+        // Every box's window, so that one opened from another knows what you
+        // were reading before either.
+        private static readonly List<QuickSendWindow> open = new List<QuickSendWindow>();
 
         private readonly AppState state;
         private IntPtr hwnd;
         private IntPtr previousWindow;
         private IntPtr placedMonitor;
-        private bool hotkeyRegistered, dragging, hiding, shuttingDown;
+        private bool dragging, hiding, shuttingDown;
         private int visibilityToken;
 
         private ScaleTransform hostScale;
@@ -1555,12 +1835,7 @@ namespace ClaudeQuickSend
             };
         }
 
-        public bool HotkeyRegistered
-        {
-            get { return hotkeyRegistered; }
-        }
-
-        // Creates the window handle (and so the shortcut) without showing anything.
+        // Creates the window handle without showing anything.
         public void Initialise()
         {
             new WindowInteropHelper(this).EnsureHandle();
@@ -1569,13 +1844,10 @@ namespace ClaudeQuickSend
         public void Shutdown()
         {
             shuttingDown = true;
-            if (hotkeyRegistered)
-            {
-                Native.UnregisterHotKey(hwnd, HotkeyId);
-                hotkeyRegistered = false;
-            }
+            open.Remove(this);
             CloseFolderMenu();
             CloseHistoryMenu();
+            GiveBackKeyboard();
             Close();
         }
 
@@ -1583,19 +1855,7 @@ namespace ClaudeQuickSend
         {
             hwnd = new WindowInteropHelper(this).Handle;
             Native.AddExStyle(hwnd, Native.WS_EX_TOOLWINDOW); // keep out of Alt+Tab
-            HwndSource.FromHwnd(hwnd).AddHook(WndProc);
-            hotkeyRegistered = Native.RegisterHotKey(hwnd, HotkeyId,
-                Settings.HotkeyModifiers | Native.MOD_NOREPEAT, Settings.HotkeyKey);
-        }
-
-        private IntPtr WndProc(IntPtr h, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
-        {
-            if (msg == Native.WM_HOTKEY && wParam.ToInt32() == HotkeyId)
-            {
-                handled = true;
-                ToggleVisible();
-            }
-            return IntPtr.Zero;
+            open.Add(this);
         }
 
         protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
@@ -1876,19 +2136,23 @@ namespace ClaudeQuickSend
 
         // ---- showing, hiding and where the box goes -----------------------
 
-        public void ToggleVisible()
+        // Whether this box is showing and has the keyboard, given the window
+        // that's in front.
+        public bool IsActiveBox(IntPtr foreground)
+        {
+            return IsVisible && !hiding && foreground == hwnd;
+        }
+
+        // Shows the box, given the window that was in front, and puts the
+        // keyboard in it if asked to.
+        public void ShowBox(IntPtr foreground, bool focus)
         {
             if (hwnd == IntPtr.Zero) return;
-            IntPtr foreground = Native.GetForegroundWindow();
             bool shown = IsVisible && !hiding;
-            if (shown && foreground == hwnd)
-            {
-                HideAndRestore();
-                return;
-            }
             if (foreground != hwnd && foreground != IntPtr.Zero)
             {
-                previousWindow = foreground;
+                QuickSendWindow other = open.Find(delegate(QuickSendWindow w) { return w.hwnd == foreground; });
+                previousWindow = other != null ? other.previousWindow : foreground;
             }
 
             // Open on the display you're working on: the one with the window you
@@ -1903,14 +2167,18 @@ namespace ClaudeQuickSend
             if (!IsVisible)
             {
                 Opacity = 0;
+                ShowActivated = focus;
                 Show();
                 PlaceOn(monitor); // again, now that the window knows the display's scaling
             }
-            Activate();
-            Native.SetForegroundWindow(hwnd);
-            input.Focus();
-            Keyboard.Focus(input);
-            input.CaretIndex = input.Text.Length;
+            if (focus)
+            {
+                Activate();
+                Native.SetForegroundWindow(hwnd);
+                input.Focus();
+                Keyboard.Focus(input);
+                input.CaretIndex = input.Text.Length;
+            }
             if (!shown)
             {
                 PlayShowAnimation();
@@ -1928,12 +2196,13 @@ namespace ClaudeQuickSend
             {
                 UseFolder(folder);
             }
-            if (IsVisible && !hiding && Native.GetForegroundWindow() == hwnd)
+            IntPtr foreground = Native.GetForegroundWindow();
+            if (IsActiveBox(foreground))
             {
                 input.Focus();
                 return;
             }
-            ToggleVisible();
+            ShowBox(foreground, true);
         }
 
         // Opens the box with the History list showing.
@@ -1978,10 +2247,7 @@ namespace ClaudeQuickSend
             state.Save();
             hiding = true;
             int token = ++visibilityToken;
-            if (previousWindow != IntPtr.Zero && Native.IsWindow(previousWindow))
-            {
-                Native.SetForegroundWindow(previousWindow);
-            }
+            GiveBackKeyboard();
             var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(110));
             fade.Completed += delegate
             {
@@ -1992,6 +2258,16 @@ namespace ClaudeQuickSend
             BeginAnimation(OpacityProperty, fade);
             Anim.To(hostScale, ScaleTransform.ScaleXProperty, 0.97, 110, Anim.EaseOut());
             Anim.To(hostScale, ScaleTransform.ScaleYProperty, 0.97, 110, Anim.EaseOut());
+        }
+
+        // Back to the window you were in, unless you're already elsewhere.
+        private void GiveBackKeyboard()
+        {
+            if (Native.GetForegroundWindow() != hwnd) return;
+            if (previousWindow != IntPtr.Zero && Native.IsWindow(previousWindow))
+            {
+                Native.SetForegroundWindow(previousWindow);
+            }
         }
 
         public void SaveState()
@@ -2033,11 +2309,97 @@ namespace ClaudeQuickSend
             int gap = Px(EdgeGap, s);
             int freeX = Math.Max(0, work.Width - Px(BoxW, s) - 2 * gap);
             int freeY = Math.Max(0, work.Height - Px(BoxH, s) - 2 * gap);
-            int boxX = work.Left + gap + (int)Math.Round(state.PlaceX * freeX);
-            int boxY = work.Top + gap + (int)Math.Round(state.PlaceY * freeY);
+            // Boxes that sit side by side on a big display can overlap on a
+            // smaller one, so keep clear of those already there.
+            var taken = new List<Point>();
+            foreach (QuickSendWindow w in open)
+            {
+                Native.RECT r;
+                if (w == this || w.placedMonitor != monitor || !w.TryGetGlassRect(out r)) continue;
+                taken.Add(new Point(r.Left - work.Left - gap, r.Top - work.Top - gap));
+            }
+            Point spot = ClearSpot(new Point(Math.Round(state.PlaceX * freeX), Math.Round(state.PlaceY * freeY)),
+                taken, Px(BoxW + BoxGap, s), Px(BoxH + BoxGap, s), freeX, freeY);
+            int boxX = work.Left + gap + (int)spot.X;
+            int boxY = work.Top + gap + (int)spot.Y;
             Native.SetWindowPos(hwnd, IntPtr.Zero, boxX - Px(PadSide, s), boxY - Px(PadTop, s),
                 Px(WinW, s), Px(WinH, s), Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
             placedMonitor = monitor;
+        }
+
+        // Gives this box a spot next to another one, clear of all the others:
+        // to its right if there's room, then left, above, below or diagonally.
+        public void PlaceBeside(QuickSendWindow other, List<QuickSendWindow> others)
+        {
+            IntPtr monitor = other.IsVisible ? Native.MonitorOfWindow(other.hwnd) : ActiveMonitor(Native.GetForegroundWindow());
+            double s = Native.MonitorScale(monitor);
+            Native.RECT work = Native.MonitorInfo(monitor).rcWork;
+            int gap = Px(EdgeGap, s);
+            double freeX = Math.Max(1, work.Width - Px(BoxW, s) - 2 * gap);
+            double freeY = Math.Max(1, work.Height - Px(BoxH, s) - 2 * gap);
+            double w = Px(BoxW + BoxGap, s), h = Px(BoxH + BoxGap, s);
+            double fromX = other.state.PlaceX * freeX, fromY = other.state.PlaceY * freeY;
+
+            // If the display is full, a little down and across from it.
+            double x = fromX + (fromX > freeX / 2 ? -1 : 1) * Px(32, s);
+            double y = fromY + (fromY > freeY / 2 ? -1 : 1) * Px(32, s);
+            var steps = new[]
+            {
+                new Point(1, 0), new Point(-1, 0), new Point(0, -1), new Point(0, 1),
+                new Point(1, -1), new Point(-1, -1), new Point(1, 1), new Point(-1, 1),
+                new Point(2, 0), new Point(-2, 0)
+            };
+            foreach (Point step in steps)
+            {
+                double tryX = fromX + step.X * w, tryY = fromY + step.Y * h;
+                if (tryX < 0 || tryY < 0 || tryX > freeX || tryY > freeY) continue;
+                bool clear = !others.Exists(delegate(QuickSendWindow o)
+                {
+                    // A pixel or two of leeway, as places are kept rounded.
+                    return Math.Abs(o.state.PlaceX * freeX - tryX) < w - 2 && Math.Abs(o.state.PlaceY * freeY - tryY) < h - 2;
+                });
+                if (!clear) continue;
+                x = tryX;
+                y = tryY;
+                break;
+            }
+            state.PlaceX = AppState.Clamp01(x / freeX);
+            state.PlaceY = AppState.Clamp01(y / freeY);
+        }
+
+        // The nearest spot to the wanted one where a box doesn't overlap those
+        // at the taken spots, or the wanted one if the display is too full.
+        // w and h are a box's size with the gap beside it.
+        internal static Point ClearSpot(Point wanted, List<Point> taken, double w, double h, double freeX, double freeY)
+        {
+            var xs = new List<double> { wanted.X };
+            var ys = new List<double> { wanted.Y };
+            foreach (Point t in taken)
+            {
+                xs.Add(t.X - w);
+                xs.Add(t.X + w);
+                ys.Add(t.Y - h);
+                ys.Add(t.Y + h);
+            }
+            Point best = wanted;
+            double bestMove = double.MaxValue;
+            foreach (double x in xs)
+            {
+                foreach (double y in ys)
+                {
+                    if (x != wanted.X && (x < 0 || x > freeX)) continue;
+                    if (y != wanted.Y && (y < 0 || y > freeY)) continue;
+                    double move = Math.Abs(x - wanted.X) + Math.Abs(y - wanted.Y);
+                    // A pixel or two of leeway, as places are kept rounded.
+                    if (move >= bestMove || taken.Exists(delegate(Point t)
+                    {
+                        return Math.Abs(t.X - x) < w - 2 && Math.Abs(t.Y - y) < h - 2;
+                    })) continue;
+                    best = new Point(x, y);
+                    bestMove = move;
+                }
+            }
+            return best;
         }
 
         // Remembers where the box is on its display, as fractions, so it goes
@@ -2096,6 +2458,14 @@ namespace ClaudeQuickSend
                 e.Handled = true;
                 if (historyMenu != null) CloseHistoryMenu();
                 else OpenHistoryMenu();
+                return;
+            }
+            if (e.Key == Key.Tab && (Keyboard.Modifiers & ModifierKeys.Control) != 0)
+            {
+                e.Handled = true;
+                CloseFolderMenu();
+                CloseHistoryMenu();
+                if (NextBoxRequested != null) NextBoxRequested();
                 return;
             }
             // While the History list is open, the arrows and Enter work in it.
@@ -2320,6 +2690,15 @@ namespace ClaudeQuickSend
             divider.Margin = new Thickness(10, 4, 10, 4);
             list.Children.Add(divider);
             list.Children.Add(MenuRow(Theme.GlyphFolderOpen, Theme.Fg2, "Choose another folder\u2026", null, BrowseForFolder));
+            if (CanOpenAnother != null && CanOpenAnother())
+            {
+                list.Children.Add(MenuRow(Theme.GlyphNewBox, Theme.Fg2, "Open another box",
+                    "To work in two folders at once", delegate { AnotherBoxRequested(); }));
+            }
+            if (CanCloseBox != null && CanCloseBox())
+            {
+                list.Children.Add(MenuRow(Theme.GlyphClose, Theme.Fg2, "Close this box", null, delegate { CloseBoxRequested(); }));
+            }
             return MenuGlass(list, width);
         }
 
@@ -2383,6 +2762,7 @@ namespace ClaudeQuickSend
         {
             CloseHistoryMenu();
             state.UseFolder(folder);
+            if (FolderUsed != null) FolderUsed(folder);
             UpdateFolderChip();
             SetStatus("Folder: " + folder, false, false);
             input.Focus();

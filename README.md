@@ -65,6 +65,16 @@ If you install Claude Code separately, `claude auth login` does the same job, an
 
 To start the app automatically, right-click the tray icon and tick **Start with Windows** (**Start at login** on Linux).
 
+## Working in two folders at once
+
+On Windows you can have several boxes (up to six), each with its own folder, queue, status line and replies. Claude works in their folders at the same time.
+
+- To open another, click the folder chip and choose **Open another box** (it's in the tray menu too). It appears next to the first, in your most recent folder that no other box is using. Change its folder with the chip as usual.
+- **Ctrl+Alt+Q** shows all the boxes, or hides them all if you're in one. **Ctrl+Tab** moves from one box to the next. **Esc** and sending hide only the box you're in.
+- Each box's bubble and panel open at that box's spot.
+- The boxes, with their folders and places, are still there after a restart. To remove one, choose **Close this box** in its folder menu. Its messages stay in [History](#history).
+- Two boxes in the same folder share its session, so their instructions run one at a time.
+
 ## Claude's replies
 
 When Claude finishes, a bubble appears at the box's spot (next to the box if it's open). It shows a one-line headline and doesn't take the keyboard from what you're reading. It fades after about 14 seconds, or stays while the mouse is over it.
@@ -211,6 +221,7 @@ The tray icon uses the StatusNotifierItem standard, which KDE, Cinnamon, XFCE, B
 
 ### What's different from Windows
 
+- There's one box, so instructions run one at a time whichever folder they're for.
 - On Wayland, the box opens on the display it was last used on, because Wayland doesn't tell apps which window you're in or where the mouse is. On X11 it follows you, as on Windows.
 - Logs and `allowed-tools.txt` open in your default text editor.
 - To make the box, bubble and panel bigger, choose **Size** in the tray menu (100%, 115%, 130% or 150%), or run `claude-quick-send --size 130`. The app restarts at the new size. It goes on top of your display's own scale.

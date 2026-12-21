@@ -281,7 +281,8 @@ namespace ClaudeQuickSend
         }
 
         // Every log, newest first. Logs are named by when they started, and
-        // instructions run one at a time, so that's also the order they ended.
+        // instructions in a folder run one at a time, so within a folder that's
+        // also the order they ended.
         private static List<string> AllLogs()
         {
             DateTime changed = DateTime.MinValue;

@@ -303,6 +303,14 @@ namespace ClaudeQuickSend
     {
         public readonly List<string> Recent = new List<string>();
 
+        // The file it's kept in. On Windows each box has its own.
+        private readonly string file;
+
+        public AppState(string file)
+        {
+            this.file = file;
+        }
+
         // Where the box sits on a display, as a fraction of the free space across
         // and down: 1,1 is the bottom-right corner. The same spot is used on
         // whichever display you're working on.
@@ -323,11 +331,16 @@ namespace ClaudeQuickSend
 
         public static AppState Load()
         {
-            var state = new AppState();
+            return Load(Paths.StateFile);
+        }
+
+        public static AppState Load(string file)
+        {
+            var state = new AppState(file);
             try
             {
-                if (!File.Exists(Paths.StateFile)) return state;
-                foreach (string line in File.ReadAllLines(Paths.StateFile, Encoding.UTF8))
+                if (!File.Exists(file)) return state;
+                foreach (string line in File.ReadAllLines(file, Encoding.UTF8))
                 {
                     int eq = line.IndexOf('=');
                     if (eq <= 0) continue;
@@ -387,7 +400,7 @@ namespace ClaudeQuickSend
                 {
                     sb.AppendLine("folder=" + folder);
                 }
-                File.WriteAllText(Paths.StateFile, sb.ToString(), new UTF8Encoding(false));
+                File.WriteAllText(file, sb.ToString(), new UTF8Encoding(false));
             }
             catch (Exception)
             {
@@ -402,6 +415,18 @@ namespace ClaudeQuickSend
                 Recent.RemoveAt(i);
             }
             Recent.Insert(0, folder);
+            while (Recent.Count > Settings.MaxRecentFolders)
+            {
+                Recent.RemoveAt(Recent.Count - 1);
+            }
+            Save();
+        }
+
+        // Lists a folder chosen in another box, without switching to it.
+        public void Remember(string folder)
+        {
+            if (Recent.Count == 0 || IndexOf(Recent, folder) >= 0) return;
+            Recent.Insert(1, folder);
             while (Recent.Count > Settings.MaxRecentFolders)
             {
                 Recent.RemoveAt(Recent.Count - 1);
@@ -431,16 +456,23 @@ namespace ClaudeQuickSend
     // What each request cost (session-costs.txt in Paths.DataDir). When it
     // continues a session, Claude Code reports the session's running total
     // rather than the cost of the run, so a request's own cost is the rise
-    // since the last request in that session. Only the worker thread calls it.
+    // since the last request in that session. Boxes working in different
+    // folders share the file, so counting is done one request at a time.
     // -----------------------------------------------------------------------
     internal static class SessionCosts
     {
         private const int Keep = 100;   // sessions remembered, newest first
+        private static readonly object gate = new object();
 
         // Sets reply.RequestCostUsd and reply.SessionCostUsd from reply.CostUsd.
         public static void Count(Reply reply, bool newSession)
         {
             if (reply.CostUsd < 0) return;
+            lock (gate) CountLocked(reply, newSession);
+        }
+
+        private static void CountLocked(Reply reply, bool newSession)
+        {
             List<string[]> rows = Load();
             int i = string.IsNullOrEmpty(reply.SessionId) ? -1 : rows.FindIndex(r => r[0] == reply.SessionId);
             double lastReported, lastTotal;
@@ -551,6 +583,28 @@ namespace ClaudeQuickSend
         private const int WithPrompt = 2;     // ... and the reply-format instructions
         private const int Everything = 3;     // ... used even in sessions that began without them
 
+        // Held while writing a file that runs in different folders share.
+        private static readonly object files = new object();
+
+        private static readonly Dictionary<string, object> folders = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+
+        // Lock this while running an instruction in the folder. Two runs at
+        // once in one folder would both continue the same session.
+        public static object FolderLock(string folder)
+        {
+            string key = (folder ?? "").TrimEnd('\\', '/');
+            lock (folders)
+            {
+                object found;
+                if (!folders.TryGetValue(key, out found))
+                {
+                    found = new object();
+                    folders[key] = found;
+                }
+                return found;
+            }
+        }
+
         public static void Run(Job job)
         {
             DateTime started = DateTime.Now;
@@ -612,7 +666,7 @@ namespace ClaudeQuickSend
                     job.Problem = JobProblem.SignIn;
                 }
             }
-            WriteLog(job, started, output, errors);
+            lock (files) WriteLog(job, started, output, errors); // it picks an unused name
         }
 
         private static bool LooksLikeSignInProblem(string text)
@@ -652,7 +706,8 @@ namespace ClaudeQuickSend
             }
             if (level >= WithPrompt)
             {
-                string prompt = ReplyFormats.WritePromptFile();
+                string prompt;
+                lock (files) prompt = ReplyFormats.WritePromptFile();
                 if (prompt != null)
                 {
                     args += " --append-system-prompt-file \"" + prompt + "\"";

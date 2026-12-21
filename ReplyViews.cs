@@ -8,7 +8,7 @@
 //   ReplyPanel   the whole reply: tabs for the reply itself and the before
 //                and after of every edit (stacked, or as tracked changes).
 //
-// The data comes from Replies.cs; TrayApp (IReplyHost) does the rest.
+// The data comes from Replies.cs; SendBox (IReplyHost) does the rest.
 // ---------------------------------------------------------------------------
 
 using System;

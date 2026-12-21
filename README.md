@@ -67,7 +67,7 @@ To start the app automatically, right-click the tray icon and tick **Start with 
 
 ## Working in two folders at once
 
-On Windows you can have several boxes (up to six), each with its own folder, queue, status line and replies. Claude works in their folders at the same time.
+You can have several boxes (up to six), each with its own folder, queue, status line and replies. Claude works in their folders at the same time.
 
 - To open another, click the folder chip and choose **Open another box** (it's in the tray menu too). It appears next to the first, in your most recent folder that no other box is using. Change its folder with the chip as usual.
 - **Ctrl+Alt+Q** shows all the boxes, or hides them all if you're in one. **Ctrl+Tab** moves from one box to the next. **Esc** and sending hide only the box you're in.
@@ -213,6 +213,7 @@ The tray icon uses the StatusNotifierItem standard, which KDE, Cinnamon, XFCE, B
 
 | | |
 |---|---|
+| `claude-quick-send --new-box` | Open another box, to [work in two folders at once](#working-in-two-folders-at-once) |
 | `claude-quick-send --reply` | Show Claude's last reply |
 | `claude-quick-send --history` | Open the box with its History list |
 | `claude-quick-send --logs` | Open the logs folder |
@@ -221,7 +222,6 @@ The tray icon uses the StatusNotifierItem standard, which KDE, Cinnamon, XFCE, B
 
 ### What's different from Windows
 
-- There's one box, so instructions run one at a time whichever folder they're for.
 - On Wayland, the box opens on the display it was last used on, because Wayland doesn't tell apps which window you're in or where the mouse is. On X11 it follows you, as on Windows.
 - Logs and `allowed-tools.txt` open in your default text editor.
 - To make the box, bubble and panel bigger, choose **Size** in the tray menu (100%, 115%, 130% or 150%), or run `claude-quick-send --size 130`. The app restarts at the new size. It goes on top of your display's own scale.

@@ -11,7 +11,7 @@
 //                setting up the keyboard shortcut).
 //
 // A port of the Windows ReplyViews.cs. The data comes from Replies.cs;
-// TrayApp (IReplyHost) does the rest.
+// SendBox (IReplyHost) does the rest.
 // ---------------------------------------------------------------------------
 
 using System;

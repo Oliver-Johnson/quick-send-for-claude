@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
-// The tray icon, the queue of instructions and the worker that runs them, and
-// what happens when one finishes. A port of the Windows TrayApp.
+// The tray icon, the shortcut and the boxes (each a SendBox). A port of the
+// Windows TrayApp.
 //
 // The tray icon uses the StatusNotifierItem standard, which KDE, Cinnamon,
 // XFCE, Budgie and Ubuntu's GNOME show. Plain GNOME needs the AppIndicator
@@ -10,65 +10,60 @@
 // ---------------------------------------------------------------------------
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
-using Avalonia.Threading;
 
 namespace ClaudeQuickSend
 {
-    internal sealed class TrayApp : IDisposable, IReplyHost
+    internal sealed class TrayApp : IDisposable
     {
         private readonly TrayIcon tray;
         private readonly NativeMenuItem startupItem;
         private readonly List<NativeMenuItem> sizeItems = new List<NativeMenuItem>();
-        private readonly AppState state;
-        private readonly QuickSendWindow box;
-        private readonly BlockingCollection<Job> queue = new BlockingCollection<Job>();
-        private readonly Thread worker;
+        private readonly NativeMenuItem newBoxItem;
+        private readonly List<SendBox> boxes = new List<SendBox>();
+        private SendBox active;            // the one used last
+        private int size;                  // percent; the same for every box
         private X11.Hotkey hotkey;
-
-        private int pending;               // queued + running
-        private volatile Job current;      // the one running now
-        private string lastResult;
-        private bool lastResultIsError;
-        private string lastLog;
-        private Reply lastReply;
-        private ReplyBubble bubble;
-        private ReplyPanel panel;
         private MessageSheet message;
         private bool disposed;
 
+        // The log of the last instruction to finish, in any box.
+        public string LatestLog;
+
         public TrayApp(bool quietStart)
         {
-            state = AppState.Load();
-            box = new QuickSendWindow(state);
-            box.SendRequested += OnSendRequested;
-            box.OpenReplyRequested += ShowLastReply;
-            box.OpenHistoryRequested += delegate(Reply reply) { ShowPanel(reply); };
-            box.Pending = PendingJobs;
-            box.Shown += delegate
+            // Each box that was open last time has its own file.
+            size = AppState.Load().SizePercent;
+            for (int slot = 1; slot <= AppState.MaxBoxes; slot++)
             {
-                if (bubble != null) bubble.Reposition(); // out of the box's way
-            };
+                string file = AppState.FileFor(slot);
+                if (!File.Exists(file)) continue;
+                AppState state = AppState.Load(file);
+                state.SizePercent = size;
+                AddBox(state, slot);
+            }
+            if (boxes.Count == 0) AddBox(AppState.Load(AppState.FileFor(1)), 1);
+            active = boxes[0];
 
             var menu = new NativeMenu();
             var title = new NativeMenuItem("Quick Send for Claude");
             title.IsEnabled = false;
             menu.Items.Add(title);
             menu.Items.Add(new NativeMenuItemSeparator());
-            menu.Items.Add(Item("Open (" + Settings.HotkeyLabel + ")", delegate { box.ShowBox(); }));
-            menu.Items.Add(Item("Show last reply", ShowLastReply));
-            menu.Items.Add(Item("History…", delegate { box.ShowHistory(); }));
-            menu.Items.Add(Item("Open latest log", OpenLatestLog));
+            menu.Items.Add(Item("Open (" + Settings.HotkeyLabel + ")", ShowBoxes));
+            newBoxItem = Item("Open another box", delegate { OpenAnother(active); });
+            menu.Items.Add(newBoxItem);
+            menu.Items.Add(Item("Show last reply", delegate { active.ShowLastReply(); }));
+            menu.Items.Add(Item("History…", delegate { active.Box.ShowHistory(); }));
+            menu.Items.Add(Item("Open latest log", delegate { OpenLogFile(LatestLog); }));
             menu.Items.Add(Item("Open logs folder", OpenLogsFolder));
             menu.Items.Add(Item("Allowed tools…", OpenAllowedTools));
             menu.Items.Add(Item("Keyboard shortcut…", ShowShortcutHelp));
@@ -77,12 +72,12 @@ namespace ClaudeQuickSend
             startupItem.IsChecked = Autostart.IsEnabled;
             menu.Items.Add(startupItem);
             var sizeMenu = new NativeMenu();
-            foreach (int size in DisplayScale.Sizes)
+            foreach (int percent in DisplayScale.Sizes)
             {
-                int chosen = size;
-                NativeMenuItem item = Item(size + "%", delegate { SetSize(chosen); });
+                int chosen = percent;
+                NativeMenuItem item = Item(percent + "%", delegate { SetSize(chosen); });
                 item.ToggleType = MenuItemToggleType.Radio;
-                item.IsChecked = size == state.SizePercent;
+                item.IsChecked = percent == size;
                 sizeItems.Add(item);
                 sizeMenu.Items.Add(item);
             }
@@ -96,7 +91,7 @@ namespace ClaudeQuickSend
             tray.Icon = AppIcon;
             tray.ToolTipText = "Quick Send for Claude";
             tray.Menu = menu;
-            tray.Clicked += delegate { box.ToggleVisible(); };
+            tray.Clicked += delegate { ToggleBoxes(); };
             var icons = new TrayIcons();
             icons.Add(tray);
             TrayIcon.SetIcons(Application.Current, icons);
@@ -108,12 +103,7 @@ namespace ClaudeQuickSend
             if (problem != null) Shell.Notify("Keyboard shortcut not set up", problem);
             else if (quietStart && hotkey != null) Shell.Notify("Quick Send is running", "Press " + Settings.HotkeyLabel + " to send Claude an instruction.");
 
-            worker = new Thread(WorkerLoop);
-            worker.IsBackground = true;
-            worker.Name = "ClaudeRunner";
-            worker.Start();
-
-            UpdateStatus();
+            UpdateTip();
 
             // Avalonia has read its scale by now (the box's window exists).
             DisplayScale.Restore();
@@ -131,18 +121,19 @@ namespace ClaudeQuickSend
         {
             switch (command)
             {
-                case "toggle": box.ToggleVisible(); break;
-                case "show": box.ShowBox(); break;
-                case "reply": ShowLastReply(); break;
-                case "history": box.ShowHistory(); break;
+                case "toggle": ToggleBoxes(); break;
+                case "show": ShowBoxes(); break;
+                case "new-box": OpenAnother(active); break;
+                case "reply": active.ShowLastReply(); break;
+                case "history": active.Box.ShowHistory(); break;
                 case "logs": OpenLogsFolder(); break;
                 case "allowed-tools": OpenAllowedTools(); break;
                 case "quit": TryExit(); break;
                 default:
-                    int size;
-                    if (command.StartsWith("size-", StringComparison.Ordinal) && int.TryParse(command.Substring(5), out size))
+                    int percent;
+                    if (command.StartsWith("size-", StringComparison.Ordinal) && int.TryParse(command.Substring(5), out percent))
                     {
-                        SetSize(size);
+                        SetSize(percent);
                     }
                     break;
             }
@@ -159,7 +150,7 @@ namespace ClaudeQuickSend
             if (Session.HasX11 && !Session.IsWayland)
             {
                 bool inUse;
-                hotkey = X11.Hotkey.Register(Settings.HotkeyKeysym, Settings.HotkeyModifiers, box.ToggleVisible, out inUse);
+                hotkey = X11.Hotkey.Register(Settings.HotkeyKeysym, Settings.HotkeyModifiers, ToggleBoxes, out inUse);
                 if (hotkey != null) return null;
                 if (inUse)
                 {
@@ -208,7 +199,7 @@ namespace ClaudeQuickSend
         private void ShowMessage(string heading, string text, string action, Action act)
         {
             if (message != null) message.FadeAway();
-            var shown = new MessageSheet(heading, text, action, act, this);
+            var shown = new MessageSheet(heading, text, action, act, active);
             message = shown;
             shown.Closed += delegate
             {
@@ -217,247 +208,157 @@ namespace ClaudeQuickSend
             shown.Open();
         }
 
-        // ---- jobs ---------------------------------------------------------
+        // ---- the boxes ------------------------------------------------------
 
-        private void OnSendRequested(Job job)
+        public List<SendBox> Boxes
         {
-            job.Progress = delegate { Post(UpdateStatus); };
-            History.Queued(job);
-            Interlocked.Increment(ref pending);
-            queue.Add(job);
-            UpdateStatus();
+            get { return boxes; }
         }
 
-        // What's running now, then what's queued, in order (for the History list).
-        private List<Job> PendingJobs()
+        public bool CanOpenAnother
+        {
+            get { return boxes.Count < AppState.MaxBoxes; }
+        }
+
+        private SendBox AddBox(AppState state, int slot)
+        {
+            var added = new SendBox(this, state, slot);
+            added.Box.Activated += delegate { active = added; };
+            boxes.Add(added);
+            return added;
+        }
+
+        // Shows every box, or hides them all if you're in one of them.
+        private void ToggleBoxes()
+        {
+            if (!boxes.Exists(b => b.Box.IsShowing && b.Box.IsActive))
+            {
+                ShowBoxes();
+                return;
+            }
+            foreach (SendBox b in boxes) b.Box.HideBox(false);
+            QuickSendWindow.GiveBackKeyboard();
+        }
+
+        // Shows every box, with the one used last ready to type in. That one
+        // goes last, so it ends up with the keyboard.
+        private void ShowBoxes()
+        {
+            SendBox last = active; // showing the others can make them active
+            QuickSendWindow.NotePrevious();
+            Screen screen = Desk.ActiveScreen(last.Box, last.Box.PlacedScreen);
+            foreach (SendBox b in boxes)
+            {
+                if (b != last) b.Box.Present(screen, false);
+            }
+            last.Box.Present(screen, true);
+        }
+
+        // Ctrl+Tab: on to the next box, opening it if it's hidden.
+        public void Next(SendBox from)
+        {
+            if (boxes.Count < 2) return;
+            boxes[(boxes.IndexOf(from) + 1) % boxes.Count].Box.ShowBox();
+        }
+
+        // A new box beside this one. It starts in the most recent folder that
+        // no other box is using.
+        public void OpenAnother(SendBox beside)
+        {
+            if (!CanOpenAnother) return;
+            int slot = 1;
+            while (boxes.Exists(b => b.Slot == slot)) slot++;
+
+            var state = new AppState(AppState.FileFor(slot));
+            state.TrackChanges = beside.State.TrackChanges;
+            state.SizePercent = size;
+            state.Recent.AddRange(beside.State.Recent);
+            string free = state.Recent.Find(folder => !boxes.Exists(b => Paths.SameFolder(b.State.CurrentFolder, folder)));
+            if (free != null) state.UseFolder(free);
+
+            SendBox added = AddBox(state, slot);
+            added.Box.PlaceBeside(beside.Box);
+            state.Save();
+            active = added;
+            ShowBoxes();
+            BoxesChanged();
+        }
+
+        // Closes a box for good. What was sent from it stays in History.
+        public void CloseBox(SendBox box)
+        {
+            if (boxes.Count < 2) return;
+            if (box.PendingCount > 0)
+            {
+                box.Box.SetStatus("Claude is still working here. Close it once that's done.", false, true);
+                return;
+            }
+            boxes.Remove(box);
+            if (active == box) active = boxes[0];
+            box.Close();
+            QuickSendWindow.GiveBackKeyboard();
+            try
+            {
+                File.Delete(AppState.FileFor(box.Slot));
+            }
+            catch (Exception ex)
+            {
+                Program.Log(ex);
+            }
+            BoxesChanged();
+        }
+
+        private void BoxesChanged()
+        {
+            newBoxItem.IsEnabled = CanOpenAnother;
+            UpdateTip();
+        }
+
+        // A folder chosen in one box is listed in the others too.
+        public void FolderUsed(SendBox by, string folder)
+        {
+            foreach (SendBox b in boxes)
+            {
+                if (b != by) b.State.Remember(folder);
+            }
+        }
+
+        // What's running and queued in every box (for the History list, as
+        // two boxes can be in the same folder).
+        public List<Job> PendingJobs()
         {
             var list = new List<Job>();
-            Job running = current;
-            if (running != null) list.Add(running);
-            foreach (Job job in queue.ToArray())
-            {
-                if (job != running) list.Add(job);
-            }
+            foreach (SendBox b in boxes) b.AddPending(list);
             return list;
         }
 
-        private void WorkerLoop()
+        private int PendingCount
         {
-            foreach (Job job in queue.GetConsumingEnumerable())
+            get
             {
-                current = job;
-                job.Running = true;
-                Post(UpdateStatus);
-                try
-                {
-                    ClaudeRunner.Run(job);
-                }
-                catch (Exception ex)
-                {
-                    Program.Log(ex);
-                    job.ExitCode = -1;
-                }
-                job.Running = false;
-                current = null;
-                Interlocked.Decrement(ref pending);
-                Job done = job;
-                Post(delegate { OnJobFinished(done); });
+                int n = 0;
+                foreach (SendBox b in boxes) n += b.PendingCount;
+                return n;
             }
         }
 
-        private void OnJobFinished(Job job)
+        // The tray icon's tooltip: what the box that's working says, or the
+        // one used last.
+        public void UpdateTip()
         {
-            if (job.LogPath != null) lastLog = job.LogPath;
-            string name = Paths.FolderName(job.Folder);
-            Reply reply = job.Reply ?? new Reply();
-            reply.Folder = job.Folder;
-            reply.LogPath = job.LogPath;
-            reply.Finished = DateTime.Now;
-
-            if (job.ExitCode == 0)
+            if (disposed || tray == null || active == null) return;
+            int busy = 0;
+            string text = active.StatusText;
+            foreach (SendBox b in boxes)
             {
-                lastResult = "Done in " + name + " at " + DateTime.Now.ToString("HH:mm");
-                lastResultIsError = false;
+                if (b.PendingCount == 0) continue;
+                if (++busy == 1) text = b.StatusText;
             }
-            else
-            {
-                lastResultIsError = true;
-                reply.Status = ReplyStatus.Failed;
-                reply.Options.Clear();
-                reply.Suggestions.Clear();
-                if (job.Problem == JobProblem.NotFound)
-                {
-                    lastResult = "Couldn't find Claude Code. Click Reply.";
-                    reply.Format = ReplyFormat.Brief;
-                    reply.Headline = "Couldn't find Claude Code on this computer.";
-                    reply.Details = "Install it, or set QUICK_SEND_CLAUDE to the full path of claude. " +
-                                    "The log has the details.";
-                }
-                else if (job.Problem == JobProblem.SignIn)
-                {
-                    lastResult = "Claude Code needs you to sign in. Click Reply.";
-                    reply.Format = ReplyFormat.Brief;
-                    reply.Headline = "Claude Code needs you to sign in.";
-                    reply.Details = "The log has the command to run in a terminal. Then send the instruction again.";
-                }
-                else
-                {
-                    lastResult = "Failed in " + name + ". Click Reply.";
-                    if (!reply.Structured || reply.Headline.Length == 0)
-                    {
-                        reply.Headline = "The instruction in " + name + " didn't finish cleanly.";
-                    }
-                }
-            }
-            lastReply = reply;
-            ReplyLog.AppendData(reply); // History reads it back from the log
-            History.Done(job);
-            if (job.ExitCode != 0 || Settings.NotifyWhenDone) ShowBubble(reply);
-            UpdateStatus();
-        }
-
-        private void UpdateStatus()
-        {
-            if (disposed) return;
-            Job running = current;
-            int n = pending;
-            string text;
-            bool busy = false, error = false;
-            if (running != null)
-            {
-                // "Thesis: editing intro.tex..." once Claude is under way.
-                string what = running.Activity;
-                string name = Paths.FolderName(running.Folder);
-                text = (string.IsNullOrEmpty(what)
-                           ? "Working in " + name
-                           : name + ": " + char.ToLowerInvariant(what[0]) + what.Substring(1)) + "…" +
-                       (n > 1 ? "  (+" + (n - 1) + " queued)" : "");
-                busy = true;
-            }
-            else if (n > 0)
-            {
-                text = "Starting…";
-                busy = true;
-            }
-            else if (lastResult != null)
-            {
-                text = lastResult;
-                error = lastResultIsError;
-            }
-            else
-            {
-                text = "Ready";
-            }
-            box.SetStatus(text, busy, error);
+            if (busy > 1) text = "working in " + busy + " boxes…";
             tray.ToolTipText = "Quick Send: " + text;
         }
 
-        private static void Post(Action action)
-        {
-            Dispatcher.UIThread.Post(action);
-        }
-
-        // ---- replies (IReplyHost) ------------------------------------------
-
-        public AppState State
-        {
-            get { return state; }
-        }
-
-        public QuickSendWindow Box
-        {
-            get { return box; }
-        }
-
-        private void ShowBubble(Reply reply)
-        {
-            if (bubble != null) bubble.FadeAway();
-            var shown = new ReplyBubble(reply, this);
-            bubble = shown;
-            shown.Closed += delegate
-            {
-                if (bubble == shown) bubble = null;
-            };
-            shown.Open();
-        }
-
-        private void ShowLastReply()
-        {
-            Reply reply = lastReply ?? History.Newest(); // the newest log, after a restart
-            if (reply != null) ShowPanel(reply);
-            else OpenLatestLog();
-        }
-
-        public void ShowPanel(Reply reply)
-        {
-            ShowPanel(reply, null);
-        }
-
-        // Shows a reply in the panel. Stepping from one panel to the next
-        // keeps it where you moved it.
-        public void ShowPanel(Reply reply, ReplyPanel replacing)
-        {
-            if (bubble != null) bubble.FadeAway();
-            if (panel != null && panel != replacing) panel.FadeAway();
-            if (box.IsShowing) box.HideAndRestore();
-            var shown = new ReplyPanel(reply, this);
-            if (replacing != null) shown.TakePlaceOf(replacing);
-            panel = shown;
-            shown.Closed += delegate
-            {
-                if (panel == shown) panel = null;
-            };
-            shown.Open();
-            // Only once the new one has the keyboard, so it doesn't go back
-            // to what you were reading in between.
-            if (replacing != null) replacing.Close();
-        }
-
-        public void OpenLog(Reply reply)
-        {
-            OpenLogFile(reply != null && reply.LogPath != null ? reply.LogPath : lastLog);
-        }
-
-        // An option or a suggested next step, sent as a new instruction in the
-        // same folder and session. From a reply that isn't the latest, it says
-        // which reply it follows, since the session has moved on.
-        public void SendFollowUp(Reply reply, string instruction)
-        {
-            if (reply.Folder == null || !Directory.Exists(reply.Folder))
-            {
-                box.SetStatus("That folder no longer exists.", false, true);
-                return;
-            }
-            var job = new Job();
-            job.Folder = reply.Folder;
-            job.Instruction = instruction;
-            job.Text = History.IsLatest(reply) ? instruction : History.WithContext(reply, instruction);
-            job.Follows = reply.LogPath != null ? Path.GetFileName(reply.LogPath) : null;
-            job.Continue = true;
-            OnSendRequested(job);
-        }
-
-        public void AnswerInBox(Reply reply)
-        {
-            box.ShowFor(reply.Folder);
-        }
-
-        // Puts what you sent back in the box, to change and send again.
-        public void EditInBox(Reply reply)
-        {
-            box.ShowFor(reply.Folder);
-            box.SetDraft(reply.Instruction);
-        }
-
-        public bool TryGetBoxRect(out PixelRect rect)
-        {
-            return box.TryGetGlassRect(out rect);
-        }
-
-        public void AllowTools(List<string> rules)
-        {
-            Permissions.Add(rules);
-        }
+        // ---- allowed tools --------------------------------------------------
 
         private static void OpenAllowedTools()
         {
@@ -474,12 +375,7 @@ namespace ClaudeQuickSend
 
         // ---- logs ---------------------------------------------------------
 
-        private void OpenLatestLog()
-        {
-            OpenLogFile(lastLog);
-        }
-
-        private static void OpenLogFile(string path)
+        public static void OpenLogFile(string path)
         {
             if (path == null || !File.Exists(path))
             {
@@ -522,14 +418,18 @@ namespace ClaudeQuickSend
 
         // Avalonia's scale is fixed when it starts, so a new size takes a
         // restart: straight away, unless Claude is still working.
-        private void SetSize(int size)
+        private void SetSize(int percent)
         {
-            if (!DisplayScale.IsSize(size)) return;
-            for (int i = 0; i < sizeItems.Count; i++) sizeItems[i].IsChecked = DisplayScale.Sizes[i] == size;
-            if (size == state.SizePercent) return;
-            state.SizePercent = size;
-            box.SaveState();
-            if (pending > 0)
+            if (!DisplayScale.IsSize(percent)) return;
+            for (int i = 0; i < sizeItems.Count; i++) sizeItems[i].IsChecked = DisplayScale.Sizes[i] == percent;
+            if (percent == size) return;
+            size = percent;
+            foreach (SendBox b in boxes)
+            {
+                b.State.SizePercent = size;
+                b.Box.SaveState();
+            }
+            if (PendingCount > 0)
             {
                 ShowMessage("Size " + size + "%",
                     "Quick Send needs to restart to change size, and Claude is still working. " +
@@ -608,10 +508,10 @@ namespace ClaudeQuickSend
 
         private void TryExit()
         {
-            if (pending > 0)
+            if (PendingCount > 0)
             {
                 ShowMessage("Exit Quick Send?",
-                    "Claude is still working on an instruction. If you exit now, the current one carries on " +
+                    "Claude is still working. If you exit now, what's running carries on " +
                     "in the background but anything queued after it is dropped, and you won't be notified.",
                     "Exit anyway", Exit);
                 return;
@@ -621,9 +521,11 @@ namespace ClaudeQuickSend
 
         private void Exit()
         {
-            queue.CompleteAdding();
-            box.SaveState();
-            box.Shutdown();
+            foreach (SendBox b in boxes)
+            {
+                b.Box.SaveState();
+                b.Close();
+            }
             tray.IsVisible = false;
             var lifetime = Application.Current.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime;
             if (lifetime != null) lifetime.Shutdown();

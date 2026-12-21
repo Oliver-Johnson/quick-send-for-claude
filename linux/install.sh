@@ -113,7 +113,11 @@ Terminal=false
 Categories=Utility;Development;
 Keywords=Claude;Claude Code;LaTeX;
 StartupNotify=false
-Actions=reply;history;logs;allowed;quit;
+Actions=newbox;reply;history;logs;allowed;quit;
+
+[Desktop Action newbox]
+Name=Open another box
+Exec=$exec_path --new-box
 
 [Desktop Action reply]
 Name=Show last reply

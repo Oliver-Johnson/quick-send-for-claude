@@ -303,7 +303,10 @@ namespace ClaudeQuickSend
     {
         public readonly List<string> Recent = new List<string>();
 
-        // The file it's kept in. On Windows each box has its own.
+        // At most this many boxes at once.
+        public const int MaxBoxes = 6;
+
+        // The file it's kept in: each box has its own.
         private readonly string file;
 
         public AppState(string file)
@@ -329,9 +332,21 @@ namespace ClaudeQuickSend
             get { return Recent.Count > 0 ? Recent[0] : null; }
         }
 
+        // state.txt for the first box, as before there could be more than
+        // one, then state-2.txt and so on.
+        public static string FileFor(int slot)
+        {
+            return slot == 1 ? Paths.StateFile : Path.Combine(Paths.DataDir, "state-" + slot + ".txt");
+        }
+
+        // The first box there is. The first one ever opened may be closed.
         public static AppState Load()
         {
-            return Load(Paths.StateFile);
+            for (int slot = 1; slot <= MaxBoxes; slot++)
+            {
+                if (File.Exists(FileFor(slot))) return Load(FileFor(slot));
+            }
+            return Load(FileFor(1));
         }
 
         public static AppState Load(string file)
@@ -449,6 +464,77 @@ namespace ClaudeQuickSend
                 }
             }
             return -1;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Where boxes go when there are several. Spots are in pixels from the
+    // top-left corner of the room there is for a box on the display; w and h
+    // are a box's size with the gap beside it.
+    // -----------------------------------------------------------------------
+    internal struct Spot
+    {
+        public double X, Y;
+
+        public Spot(double x, double y)
+        {
+            X = x;
+            Y = y;
+        }
+
+        public static bool IsClear(double x, double y, List<Spot> taken, double w, double h)
+        {
+            foreach (Spot t in taken)
+            {
+                // A pixel or two of leeway, as places are kept rounded.
+                if (Math.Abs(t.X - x) < w - 2 && Math.Abs(t.Y - y) < h - 2) return false;
+            }
+            return true;
+        }
+
+        // A spot next to a box, clear of all of them: to its right if there's
+        // room, then left, above, below or diagonally. If the display is full,
+        // a little down and across from it.
+        public static Spot Beside(Spot from, List<Spot> taken, double w, double h, double freeX, double freeY)
+        {
+            int[,] steps = { { 1, 0 }, { -1, 0 }, { 0, -1 }, { 0, 1 }, { 1, -1 }, { -1, -1 }, { 1, 1 }, { -1, 1 }, { 2, 0 }, { -2, 0 } };
+            for (int i = 0; i < steps.GetLength(0); i++)
+            {
+                double x = from.X + steps[i, 0] * w, y = from.Y + steps[i, 1] * h;
+                if (x < 0 || y < 0 || x > freeX || y > freeY) continue;
+                if (IsClear(x, y, taken, w, h)) return new Spot(x, y);
+            }
+            return new Spot(from.X + (from.X > freeX / 2 ? -1 : 1) * w / 12, from.Y + (from.Y > freeY / 2 ? -1 : 1) * w / 12);
+        }
+
+        // The nearest spot to the wanted one that's clear of the others, or
+        // the wanted one if the display is too full.
+        public static Spot Nearest(Spot wanted, List<Spot> taken, double w, double h, double freeX, double freeY)
+        {
+            var xs = new List<double> { wanted.X };
+            var ys = new List<double> { wanted.Y };
+            foreach (Spot t in taken)
+            {
+                xs.Add(t.X - w);
+                xs.Add(t.X + w);
+                ys.Add(t.Y - h);
+                ys.Add(t.Y + h);
+            }
+            Spot best = wanted;
+            double bestMove = double.MaxValue;
+            foreach (double x in xs)
+            {
+                foreach (double y in ys)
+                {
+                    if (x != wanted.X && (x < 0 || x > freeX)) continue;
+                    if (y != wanted.Y && (y < 0 || y > freeY)) continue;
+                    double move = Math.Abs(x - wanted.X) + Math.Abs(y - wanted.Y);
+                    if (move >= bestMove || !IsClear(x, y, taken, w, h)) continue;
+                    best = new Spot(x, y);
+                    bestMove = move;
+                }
+            }
+            return best;
         }
     }
 

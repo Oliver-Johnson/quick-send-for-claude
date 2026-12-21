@@ -29,6 +29,11 @@ namespace ClaudeQuickSend
         public event Action OpenReplyRequested;
         public event Action<Reply> OpenHistoryRequested;
         public event Action Shown;
+        public event Action<string> FolderUsed;
+        public event Action NextBoxRequested, AnotherBoxRequested, CloseBoxRequested;
+
+        // Which of "Open another box" and "Close this box" the folder menu has.
+        public Func<bool> CanOpenAnother, CanCloseBox;
 
         // What's running now and what's queued, for the History list.
         public Func<List<Job>> Pending;
@@ -44,11 +49,20 @@ namespace ClaudeQuickSend
         // How see-through Send is while there's nothing to send.
         private const double EmptySendOpacity = 0.55;
 
+        // Gap between two boxes side by side.
+        private const double BoxGap = 12;
+
+        // Every box, so that they keep clear of each other.
+        private static readonly List<QuickSendWindow> open = new List<QuickSendWindow>();
+
+        // The window you were in before any of the boxes.
+        private static IntPtr previousWindow;
+        private static string previousHyprlandWindow; // on Hyprland, where X11 can't see Wayland apps
+
         private readonly AppState state;
         private readonly GlassSheet sheet;
-        private IntPtr previousWindow;
-        private string previousHyprlandWindow; // on Hyprland, where X11 can't see Wayland apps
         private Screen placedScreen;
+        private Spot placedSpot; // where on that screen; Position only catches up once the window manager answers
         private bool dragging, hiding, shuttingDown;
         private int visibilityToken;
 
@@ -92,6 +106,7 @@ namespace ClaudeQuickSend
             sheet.Root.Children.Add(historyMenu);
             Content = sheet.Root;
             UpdateFolderChip();
+            open.Add(this);
 
             folderMenu.IsLightDismissEnabled = true;
             folderMenu.PlacementTarget = folderChip;
@@ -136,6 +151,7 @@ namespace ClaudeQuickSend
         public void Shutdown()
         {
             shuttingDown = true;
+            open.Remove(this);
             CloseFolderMenu();
             CloseHistoryMenu();
             Close();
@@ -355,25 +371,15 @@ namespace ClaudeQuickSend
 
         // ---- showing, hiding and where the box goes -----------------------
 
-        public void ToggleVisible()
-        {
-            bool shown = IsVisible && !hiding;
-            if (shown && IsActive)
-            {
-                HideAndRestore();
-                return;
-            }
-            Present(Desk.ActiveScreen(this, placedScreen), shown);
-        }
-
-        // Opens the box (or brings it forward) without ever hiding it.
+        // Opens the box (or brings it forward) and puts the keyboard in it.
         public void ShowBox()
         {
-            bool shown = IsVisible && !hiding;
-            Present(Desk.ActiveScreen(this, placedScreen), shown);
+            NotePrevious();
+            Present(Desk.ActiveScreen(this, placedScreen), true);
         }
 
-        private void Present(Screen screen, bool shown)
+        // Remembers the window you're in, to give the keyboard back to.
+        public static void NotePrevious()
         {
             IntPtr foreign = Desk.ForeignActiveWindow();
             if (foreign != IntPtr.Zero) previousWindow = foreign;
@@ -382,7 +388,12 @@ namespace ClaudeQuickSend
                 string address = Hyprland.ForeignActiveWindow();
                 if (address != null) previousHyprlandWindow = address;
             }
+        }
 
+        // Shows the box on the given display, with the keyboard if asked to.
+        public void Present(Screen screen, bool focus)
+        {
+            bool shown = IsVisible && !hiding;
             // Open on the display you're working on: the one with the window you
             // were in, or the mouse if there isn't one.
             if (!shown || !SameScreen(screen, placedScreen)) PlaceOn(screen);
@@ -391,12 +402,16 @@ namespace ClaudeQuickSend
             if (!IsVisible)
             {
                 Opacity = 0;
+                ShowActivated = focus;
                 Show();
                 PlaceOn(screen); // again, now that the window is mapped
             }
-            Activate();
-            Desk.Raise(this);
-            FocusInput();
+            if (focus)
+            {
+                Activate();
+                Desk.Raise(this);
+                FocusInput();
+            }
             if (!shown)
             {
                 sheet.PlayShow(this, 0.94);
@@ -464,7 +479,13 @@ namespace ClaudeQuickSend
             get { return placedScreen; }
         }
 
+        // Hides the box and gives the keyboard back to the window you were in.
         public void HideAndRestore()
+        {
+            HideBox(true);
+        }
+
+        public void HideBox(bool restore)
         {
             if (!IsVisible || hiding) return;
             CloseFolderMenu();
@@ -473,14 +494,19 @@ namespace ClaudeQuickSend
             state.Save();
             hiding = true;
             int token = ++visibilityToken;
-            if (previousHyprlandWindow != null) Hyprland.Focus(previousHyprlandWindow);
-            else Desk.Restore(previousWindow);
+            if (restore) GiveBackKeyboard();
             sheet.PlayHide(this, 110, delegate
             {
                 if (token != visibilityToken) return; // shown again meanwhile
                 Hide();
                 hiding = false;
             });
+        }
+
+        public static void GiveBackKeyboard()
+        {
+            if (previousHyprlandWindow != null) Hyprland.Focus(previousHyprlandWindow);
+            else Desk.Restore(previousWindow);
         }
 
         public void SaveState()
@@ -514,10 +540,41 @@ namespace ClaudeQuickSend
             int gap = Px(EdgeGap, s);
             int freeX = Math.Max(0, work.Width - Px(BoxW, s) - 2 * gap);
             int freeY = Math.Max(0, work.Height - Px(BoxH, s) - 2 * gap);
-            int boxX = work.X + gap + (int)Math.Round(state.PlaceX * freeX);
-            int boxY = work.Y + gap + (int)Math.Round(state.PlaceY * freeY);
+            // Boxes that sit side by side on a big display can overlap on a
+            // smaller one, so keep clear of those already there.
+            var taken = new List<Spot>();
+            foreach (QuickSendWindow w in open)
+            {
+                if (w != this && w.IsShowing && SameScreen(w.placedScreen, screen)) taken.Add(w.placedSpot);
+            }
+            placedSpot = Spot.Nearest(new Spot(Math.Round(state.PlaceX * freeX), Math.Round(state.PlaceY * freeY)),
+                taken, Px(BoxW + BoxGap, s), Px(BoxH + BoxGap, s), freeX, freeY);
+            int boxX = work.X + gap + (int)placedSpot.X;
+            int boxY = work.Y + gap + (int)placedSpot.Y;
             Position = new PixelPoint(boxX - Px(PadSide, s), boxY - Px(PadTop, s));
             placedScreen = screen;
+        }
+
+        // Gives this box a spot next to another one, clear of all the others.
+        public void PlaceBeside(QuickSendWindow other)
+        {
+            Screen screen = Desk.ActiveScreen(other, other.placedScreen);
+            if (other.IsShowing && other.placedScreen != null) screen = other.placedScreen;
+            if (screen == null) return;
+            double s = screen.Scaling;
+            PixelRect work = screen.WorkingArea;
+            int gap = Px(EdgeGap, s);
+            double freeX = Math.Max(1, work.Width - Px(BoxW, s) - 2 * gap);
+            double freeY = Math.Max(1, work.Height - Px(BoxH, s) - 2 * gap);
+            var taken = new List<Spot>();
+            foreach (QuickSendWindow w in open)
+            {
+                if (w != this) taken.Add(new Spot(w.state.PlaceX * freeX, w.state.PlaceY * freeY));
+            }
+            Spot spot = Spot.Beside(new Spot(other.state.PlaceX * freeX, other.state.PlaceY * freeY), taken,
+                Px(BoxW + BoxGap, s), Px(BoxH + BoxGap, s), freeX, freeY);
+            state.PlaceX = AppState.Clamp01(spot.X / freeX);
+            state.PlaceY = AppState.Clamp01(spot.Y / freeY);
         }
 
         // Remembers where the box is on its display, as fractions, so it goes
@@ -539,6 +596,7 @@ namespace ClaudeQuickSend
             state.PlaceX = freeX > 0 ? AppState.Clamp01((boxX - work.X - gap) / (double)freeX) : 0.5;
             state.PlaceY = freeY > 0 ? AppState.Clamp01((boxY - work.Y - gap) / (double)freeY) : 0.5;
             placedScreen = screen;
+            placedSpot = new Spot(boxX - work.X - gap, boxY - work.Y - gap);
         }
 
         private void OnGlassPointerPressed(object sender, PointerPressedEventArgs e)
@@ -581,6 +639,14 @@ namespace ClaudeQuickSend
                 e.Handled = true;
                 if (historyMenu.IsOpen) CloseHistoryMenu();
                 else OpenHistoryMenu();
+                return;
+            }
+            if (e.Key == Key.Tab && (e.KeyModifiers & KeyModifiers.Control) != 0)
+            {
+                e.Handled = true;
+                CloseFolderMenu();
+                CloseHistoryMenu();
+                if (NextBoxRequested != null) NextBoxRequested();
                 return;
             }
             // While the History list is open, the arrows and Enter work in it.
@@ -777,6 +843,15 @@ namespace ClaudeQuickSend
             divider.Margin = new Thickness(10, 4, 10, 4);
             list.Children.Add(divider);
             list.Children.Add(MenuRow(Icons.FolderOpen, Look.Fg2, "Choose another folder…", null, BrowseForFolder));
+            if (CanOpenAnother != null && CanOpenAnother())
+            {
+                list.Children.Add(MenuRow(Icons.NewBox, Look.Fg2, "Open another box",
+                    "To work in two folders at once", delegate { AnotherBoxRequested(); }));
+            }
+            if (CanCloseBox != null && CanCloseBox())
+            {
+                list.Children.Add(MenuRow(Icons.Close, Look.Fg2, "Close this box", null, delegate { CloseBoxRequested(); }));
+            }
             return MenuGlass(list, width, CloseFolderMenu);
         }
 
@@ -867,6 +942,7 @@ namespace ClaudeQuickSend
         {
             CloseHistoryMenu();
             state.UseFolder(folder);
+            if (FolderUsed != null) FolderUsed(folder);
             UpdateFolderChip();
             SetStatus("Folder: " + folder, false, false);
             if (IsVisible) FocusInput();

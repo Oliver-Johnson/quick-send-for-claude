@@ -408,8 +408,6 @@ namespace ClaudeQuickSend
     // -----------------------------------------------------------------------
     internal sealed class TrayApp : IDisposable
     {
-        public const int MaxBoxes = 6;
-
         private const int HotkeyId = 0x5153;
         private static readonly IntPtr MessageOnly = new IntPtr(-3); // HWND_MESSAGE
 
@@ -430,12 +428,12 @@ namespace ClaudeQuickSend
         public TrayApp(bool quietStart)
         {
             // Each box that was open last time has its own file.
-            for (int slot = 1; slot <= MaxBoxes; slot++)
+            for (int slot = 1; slot <= AppState.MaxBoxes; slot++)
             {
-                string file = StateFile(slot);
+                string file = AppState.FileFor(slot);
                 if (File.Exists(file)) AddBox(AppState.Load(file), slot);
             }
-            if (boxes.Count == 0) AddBox(AppState.Load(StateFile(1)), 1);
+            if (boxes.Count == 0) AddBox(AppState.Load(AppState.FileFor(1)), 1);
             active = boxes[0];
 
             // The shortcut opens every box, so it belongs to none of them.
@@ -518,14 +516,7 @@ namespace ClaudeQuickSend
 
         public bool CanOpenAnother
         {
-            get { return boxes.Count < MaxBoxes; }
-        }
-
-        // state.txt for the first box, as before there could be more than
-        // one, then state-2.txt and so on.
-        private static string StateFile(int slot)
-        {
-            return slot == 1 ? Paths.StateFile : Path.Combine(Paths.DataDir, "state-" + slot + ".txt");
+            get { return boxes.Count < AppState.MaxBoxes; }
         }
 
         private SendBox AddBox(AppState state, int slot)
@@ -570,7 +561,7 @@ namespace ClaudeQuickSend
             int slot = 1;
             while (boxes.Exists(delegate(SendBox b) { return b.Slot == slot; })) slot++;
 
-            var state = new AppState(StateFile(slot));
+            var state = new AppState(AppState.FileFor(slot));
             state.TrackChanges = beside.State.TrackChanges;
             state.Recent.AddRange(beside.State.Recent);
             string free = state.Recent.Find(delegate(string folder)
@@ -604,7 +595,7 @@ namespace ClaudeQuickSend
             box.Close();
             try
             {
-                File.Delete(StateFile(box.Slot));
+                File.Delete(AppState.FileFor(box.Slot));
             }
             catch (Exception ex)
             {
@@ -2311,14 +2302,14 @@ namespace ClaudeQuickSend
             int freeY = Math.Max(0, work.Height - Px(BoxH, s) - 2 * gap);
             // Boxes that sit side by side on a big display can overlap on a
             // smaller one, so keep clear of those already there.
-            var taken = new List<Point>();
+            var taken = new List<Spot>();
             foreach (QuickSendWindow w in open)
             {
                 Native.RECT r;
                 if (w == this || w.placedMonitor != monitor || !w.TryGetGlassRect(out r)) continue;
-                taken.Add(new Point(r.Left - work.Left - gap, r.Top - work.Top - gap));
+                taken.Add(new Spot(r.Left - work.Left - gap, r.Top - work.Top - gap));
             }
-            Point spot = ClearSpot(new Point(Math.Round(state.PlaceX * freeX), Math.Round(state.PlaceY * freeY)),
+            Spot spot = Spot.Nearest(new Spot(Math.Round(state.PlaceX * freeX), Math.Round(state.PlaceY * freeY)),
                 taken, Px(BoxW + BoxGap, s), Px(BoxH + BoxGap, s), freeX, freeY);
             int boxX = work.Left + gap + (int)spot.X;
             int boxY = work.Top + gap + (int)spot.Y;
@@ -2327,8 +2318,7 @@ namespace ClaudeQuickSend
             placedMonitor = monitor;
         }
 
-        // Gives this box a spot next to another one, clear of all the others:
-        // to its right if there's room, then left, above, below or diagonally.
+        // Gives this box a spot next to another one, clear of all the others.
         public void PlaceBeside(QuickSendWindow other, List<QuickSendWindow> others)
         {
             IntPtr monitor = other.IsVisible ? Native.MonitorOfWindow(other.hwnd) : ActiveMonitor(Native.GetForegroundWindow());
@@ -2338,68 +2328,11 @@ namespace ClaudeQuickSend
             double freeX = Math.Max(1, work.Width - Px(BoxW, s) - 2 * gap);
             double freeY = Math.Max(1, work.Height - Px(BoxH, s) - 2 * gap);
             double w = Px(BoxW + BoxGap, s), h = Px(BoxH + BoxGap, s);
-            double fromX = other.state.PlaceX * freeX, fromY = other.state.PlaceY * freeY;
-
-            // If the display is full, a little down and across from it.
-            double x = fromX + (fromX > freeX / 2 ? -1 : 1) * Px(32, s);
-            double y = fromY + (fromY > freeY / 2 ? -1 : 1) * Px(32, s);
-            var steps = new[]
-            {
-                new Point(1, 0), new Point(-1, 0), new Point(0, -1), new Point(0, 1),
-                new Point(1, -1), new Point(-1, -1), new Point(1, 1), new Point(-1, 1),
-                new Point(2, 0), new Point(-2, 0)
-            };
-            foreach (Point step in steps)
-            {
-                double tryX = fromX + step.X * w, tryY = fromY + step.Y * h;
-                if (tryX < 0 || tryY < 0 || tryX > freeX || tryY > freeY) continue;
-                bool clear = !others.Exists(delegate(QuickSendWindow o)
-                {
-                    // A pixel or two of leeway, as places are kept rounded.
-                    return Math.Abs(o.state.PlaceX * freeX - tryX) < w - 2 && Math.Abs(o.state.PlaceY * freeY - tryY) < h - 2;
-                });
-                if (!clear) continue;
-                x = tryX;
-                y = tryY;
-                break;
-            }
-            state.PlaceX = AppState.Clamp01(x / freeX);
-            state.PlaceY = AppState.Clamp01(y / freeY);
-        }
-
-        // The nearest spot to the wanted one where a box doesn't overlap those
-        // at the taken spots, or the wanted one if the display is too full.
-        // w and h are a box's size with the gap beside it.
-        internal static Point ClearSpot(Point wanted, List<Point> taken, double w, double h, double freeX, double freeY)
-        {
-            var xs = new List<double> { wanted.X };
-            var ys = new List<double> { wanted.Y };
-            foreach (Point t in taken)
-            {
-                xs.Add(t.X - w);
-                xs.Add(t.X + w);
-                ys.Add(t.Y - h);
-                ys.Add(t.Y + h);
-            }
-            Point best = wanted;
-            double bestMove = double.MaxValue;
-            foreach (double x in xs)
-            {
-                foreach (double y in ys)
-                {
-                    if (x != wanted.X && (x < 0 || x > freeX)) continue;
-                    if (y != wanted.Y && (y < 0 || y > freeY)) continue;
-                    double move = Math.Abs(x - wanted.X) + Math.Abs(y - wanted.Y);
-                    // A pixel or two of leeway, as places are kept rounded.
-                    if (move >= bestMove || taken.Exists(delegate(Point t)
-                    {
-                        return Math.Abs(t.X - x) < w - 2 && Math.Abs(t.Y - y) < h - 2;
-                    })) continue;
-                    best = new Point(x, y);
-                    bestMove = move;
-                }
-            }
-            return best;
+            var taken = new List<Spot>();
+            foreach (QuickSendWindow o in others) taken.Add(new Spot(o.state.PlaceX * freeX, o.state.PlaceY * freeY));
+            Spot spot = Spot.Beside(new Spot(other.state.PlaceX * freeX, other.state.PlaceY * freeY), taken, w, h, freeX, freeY);
+            state.PlaceX = AppState.Clamp01(spot.X / freeX);
+            state.PlaceY = AppState.Clamp01(spot.Y / freeY);
         }
 
         // Remembers where the box is on its display, as fractions, so it goes

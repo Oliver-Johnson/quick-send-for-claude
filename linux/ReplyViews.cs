@@ -356,7 +356,7 @@ namespace ClaudeQuickSend
             }
             else if (!reply.RunFailed)
             {
-                AddRows(stack, reply.Suggestions, 2, 1);
+                AddRows(stack, reply.Suggestions, 2, Views.AllLines);
             }
 
             var bar = new StackPanel();
@@ -820,10 +820,10 @@ namespace ClaudeQuickSend
                     DateTime sentAt;
                     if (History.WasSent(reply, instruction, out sentAt))
                     {
-                        list.Children.Add(Views.SentRow(instruction, sentAt, 1));
+                        list.Children.Add(Views.SentRow(instruction, sentAt, Views.AllLines));
                         continue;
                     }
-                    list.Children.Add(Views.ActionRow(Icons.Forward, instruction, 1, "Send this to Claude", delegate
+                    list.Children.Add(Views.ActionRow(Icons.Forward, instruction, Views.AllLines, "Send this to Claude", delegate
                     {
                         Host.SendFollowUp(reply, instruction);
                         FadeAway();

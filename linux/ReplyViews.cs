@@ -226,10 +226,11 @@ namespace ClaudeQuickSend
     internal sealed class ReplyBubble : FloatingSheet
     {
         private const double W = 392, Radius = 20;
-        private const int MaxOptions = 4;
+        private const int MaxOptions = 4, MaxTickOptions = 6;
 
         private readonly Reply reply;
         private readonly DispatcherTimer timer = new DispatcherTimer();
+        private Action ticksChanged;      // updates the Send button
 
         public ReplyBubble(Reply reply, IReplyHost host) : base(true, host)
         {
@@ -251,7 +252,8 @@ namespace ClaudeQuickSend
             PointerEntered += delegate { timer.Stop(); };
             PointerExited += delegate
             {
-                if (IsClosing) return;
+                // Waits for you once you've ticked something.
+                if (IsClosing || Picks.Ready(reply).Count > 0) return;
                 timer.Interval = TimeSpan.FromSeconds(Math.Min(timer.Interval.TotalSeconds, 6));
                 timer.Start();
             };
@@ -319,7 +321,7 @@ namespace ClaudeQuickSend
         private bool CutsQuestionShort()
         {
             if (reply.RunFailed || reply.Format != ReplyFormat.Question) return false;
-            if (reply.Options.Count > MaxOptions) return true;
+            if (reply.Options.Count > (reply.PickMany ? MaxTickOptions : MaxOptions)) return true;
             Control trial = Build(false);
             trial.Measure(new Size(W, double.PositiveInfinity));
             trial.Arrange(new Rect(0, 0, W, trial.DesiredSize.Height));
@@ -365,7 +367,8 @@ namespace ClaudeQuickSend
                     Views.MaxLines(q, 4);
                     stack.Children.Add(q);
                 }
-                AddRows(stack, reply.Options, MaxOptions, 2);
+                if (reply.PickMany) AddTickRows(stack);
+                else AddRows(stack, reply.Options, MaxOptions, 2);
             }
             else if (!reply.RunFailed)
             {
@@ -398,6 +401,18 @@ namespace ClaudeQuickSend
             stack.Children.Add(list);
         }
 
+        // The options of a question that takes several: tick them, then Send.
+        private void AddTickRows(StackPanel stack)
+        {
+            var list = new StackPanel();
+            list.Margin = new Thickness(-6, 8, 2, 0);
+            for (int i = 0; i < reply.Options.Count && i < MaxTickOptions; i++)
+            {
+                list.Children.Add(Views.TickRow(reply, reply.Options[i], 2, delegate { ticksChanged(); }));
+            }
+            stack.Children.Add(list);
+        }
+
         private void AddButtons(Panel bar, bool readMore)
         {
             Action openLog = delegate
@@ -414,17 +429,29 @@ namespace ClaudeQuickSend
             switch (reply.Format)
             {
                 case ReplyFormat.Question:
-                    bar.Children.Add(Views.Button(Icons.Document, "Log", false, "Open the log", openLog));
+                    // With Send there isn't room for all four; the panel has the log too.
+                    if (!reply.PickMany || !readMore)
+                    {
+                        bar.Children.Add(Views.Button(Icons.Document, "Log", false, "Open the log", openLog));
+                    }
                     if (readMore)
                     {
                         bar.Children.Add(Views.Button(Icons.Read, "Read more", false, "See the whole question", openPanel));
                     }
-                    bar.Children.Add(Views.Button(Icons.Reply, "Reply…", true, "Write your own answer in the box",
+                    bar.Children.Add(Views.Button(Icons.Reply, "Reply…", !reply.PickMany, "Write your own answer in the box",
                         delegate
                         {
                             FadeAway();
                             Host.AnswerInBox(reply);
                         }));
+                    if (reply.PickMany)
+                    {
+                        bar.Children.Add(Views.SendTicked(reply, delegate
+                        {
+                            Host.SendFollowUp(reply, Picks.Join(Picks.Ready(reply)));
+                            FadeAway();
+                        }, out ticksChanged));
+                    }
                     break;
                 case ReplyFormat.Brief:
                     bar.Children.Add(Views.Button(Icons.Document, "Read more", reply.Edits.Count == 0,
@@ -1272,13 +1299,42 @@ namespace ClaudeQuickSend
         {
             var list = new StackPanel();
             list.Margin = new Thickness(-RowReach, 8, 0, 0);
-            foreach (string option in reply.Options) AddSendRow(list, option);
+            FillQuestion(list);
+            stack.Children.Add(list);
+        }
+
+        private void FillQuestion(StackPanel list)
+        {
+            list.Children.Clear();
+            Action ticksChanged = null;
+            bool anyLeft = false;
+            foreach (string option in reply.Options)
+            {
+                DateTime when;
+                if (!reply.PickMany || History.WasSent(reply, option, out when))
+                {
+                    AddSendRow(list, option);
+                    continue;
+                }
+                anyLeft = true;
+                list.Children.Add(Views.TickRow(reply, option, Views.AllLines, delegate { ticksChanged(); }));
+            }
             list.Children.Add(Views.ActionRow(Icons.Reply, "Something else…", 1, "Write your own answer in the box", delegate
             {
                 LetGo();
                 Host.AnswerInBox(reply);
             }));
-            stack.Children.Add(list);
+            if (!anyLeft) return;
+            GlassButton send = Views.SendTicked(reply, delegate
+            {
+                Host.SendFollowUp(reply, Picks.Join(Picks.Ready(reply)));
+                // A pinned panel stays, with what was sent greyed out.
+                if (pinned) FillQuestion(list);
+                LetGo();
+            }, out ticksChanged);
+            send.HorizontalAlignment = HorizontalAlignment.Right;
+            send.Margin = new Thickness(0, 6, 0, 8);
+            list.Children.Add(send);
         }
 
         // ---- before and after -------------------------------------------------
@@ -1623,6 +1679,80 @@ namespace ClaudeQuickSend
                 if (click != null) click();
             };
             return row;
+        }
+
+        // An option to tick, where several can be sent together. What's ticked
+        // is kept in the reply, so the bubble and the panel agree.
+        public static Border TickRow(Reply reply, string option, int maxLines, Action changed)
+        {
+            var fill = new SolidColorBrush(Color.FromArgb(18, 255, 255, 255));
+            var row = new Border();
+            row.CornerRadius = new CornerRadius(11);
+            row.Background = fill;
+            row.Padding = new Thickness(10, 7, 12, 8);
+            row.Margin = new Thickness(0, 0, 0, 4);
+            row.Cursor = Look.Hand;
+            ToolTip.SetTip(row, "Tick to send this with any others you tick");
+
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition(24, GridUnitType.Pixel));
+            g.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+            var square = new Border();
+            square.Width = 16;
+            square.Height = 16;
+            square.CornerRadius = new CornerRadius(5);
+            square.BorderThickness = new Thickness(1);
+            square.HorizontalAlignment = HorizontalAlignment.Left;
+            square.VerticalAlignment = VerticalAlignment.Top;
+            square.Margin = new Thickness(0, 1, 0, 0);
+            Icon check = Look.Glyph(Icons.Check, 11, Look.Fg);
+            check.HorizontalAlignment = HorizontalAlignment.Center;
+            check.VerticalAlignment = VerticalAlignment.Center;
+            square.Child = check;
+            g.Children.Add(square);
+            TextBlock t = Text(option, 13, FontWeight.Normal, Look.Fg);
+            MaxLines(t, maxLines);
+            Grid.SetColumn(t, 1);
+            g.Children.Add(t);
+            row.Child = g;
+
+            Action show = delegate
+            {
+                bool on = reply.Picked.Contains(option);
+                square.Background = on ? Look.Accent : Look.Bead;
+                square.BorderBrush = on ? Look.Accent : Look.Fg3;
+                check.IsVisible = on;
+            };
+            show();
+
+            row.PointerEntered += delegate { Anim.Tint(fill, Color.FromArgb(44, 255, 255, 255), 120); };
+            row.PointerExited += delegate { Anim.Tint(fill, Color.FromArgb(18, 255, 255, 255), 180); };
+            row.PointerPressed += (s, e) => { e.Handled = true; };
+            row.PointerReleased += (s, e) =>
+            {
+                e.Handled = true;
+                if (!reply.Picked.Remove(option)) reply.Picked.Add(option);
+                show();
+                changed();
+            };
+            return row;
+        }
+
+        // Sends the ticked options: "Send 2", or a faint "Send" while nothing
+        // is ticked. Call changed after each tick.
+        public static GlassButton SendTicked(Reply reply, Action click, out Action changed)
+        {
+            TextBlock word;
+            GlassButton b = Button(Icons.Send, "Send", true, "Send the ticked options to Claude together", click, out word);
+            changed = delegate
+            {
+                int n = Picks.Ready(reply).Count;
+                word.Text = n > 0 ? "Send " + n : "Send";
+                b.Opacity = n > 0 ? 1 : 0.45;
+                b.IsHitTestVisible = n > 0;
+            };
+            changed();
+            return b;
         }
 
         // An option or next step that has been sent already: greyed, with when.

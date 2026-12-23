@@ -88,7 +88,7 @@ Claude picks the format that suits each reply, and the bubble's buttons follow f
 | **Changelog** | Many edits, or edits across sections or files | **Changelog**: changes grouped under Added, Changed, Fixed and Removed, with each file's words added and cut |
 | **Answer** | You asked a question and nothing needed changing | **Read answer** |
 | **Findings** | It checked something (proofreading, a failed compile) and has a list of points | **3 findings**: each with a place and a level (error, warning, note) |
-| **Question** | Your instruction was ambiguous, so it asks before editing | Its options as buttons: click one to send it. **Reply…** opens the box to answer in your own words. If the question is too long for the bubble, **Read more** opens the panel with all of it |
+| **Question** | Your instruction was ambiguous, so it asks before editing | Its options as buttons: click one to send it. **Reply…** opens the box to answer in your own words. If the question is too long for the bubble, **Read more** opens the panel with all of it. When several options could apply, each has a tick box: tick the ones you want and click **Send** to send them together |
 
 Claude can also add one or two suggested next steps ("Do the same for the conclusion"); click one to send it.
 

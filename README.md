@@ -116,6 +116,8 @@ If Claude tried something it isn't allowed to (say, running `python`), the panel
 
 The panel's buttons are **Copy** (the reply as text, Ctrl+C), **Open log**, **Send again…**, which puts your instruction back in the box to change and send, and **New message** (Ctrl+N), which closes the panel and opens the box in the same folder. Esc closes the panel and puts you back where you were.
 
+To keep a reply open while you carry on, click the pin at the top of its panel (or press **Ctrl+P**). A pinned panel stays when you open another reply, send something or press Esc, and you can pin several. The box, the bubble and other replies open beside pinned panels rather than over them, if there's room. Click the pin again to unpin it, or **×** to close it. Pinned panels don't come back after a restart.
+
 How Claude is told about the formats: the app adds instructions to Claude Code's system prompt (`--append-system-prompt-file`). They're in `ReplyFormats.Prompt` in `Replies.cs`, and each run writes them to `reply-formats.md` in the app's folder (`%APPDATA%\ClaudeQuickSend` on Windows, `~/.config/ClaudeQuickSend` on Linux). If an older Claude Code doesn't support this, the app drops back to the plain reply.
 
 ## History

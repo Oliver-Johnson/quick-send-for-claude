@@ -43,7 +43,7 @@ namespace ClaudeQuickSend
         private string lastLog;
         private Reply lastReply;
         private ReplyBubble bubble;
-        private ReplyPanel panel;
+        private readonly List<ReplyPanel> panels = new List<ReplyPanel>(); // the open one, and any pinned
         private MessageSheet message;
         private bool disposed;
 
@@ -312,6 +312,7 @@ namespace ClaudeQuickSend
             lastReply = reply;
             ReplyLog.AppendData(reply); // History reads it back from the log
             History.Done(job);
+            ReplyPanel.RefreshPinned();
             if (job.ExitCode != 0 || Settings.NotifyWhenDone) ShowBubble(reply);
             UpdateStatus();
         }
@@ -393,20 +394,30 @@ namespace ClaudeQuickSend
             ShowPanel(reply, null);
         }
 
-        // Shows a reply in the panel. Stepping from one panel to the next
-        // keeps it where you moved it.
+        // Shows a reply in the panel, in place of the one that was open unless
+        // that's pinned. Stepping from one panel to the next keeps it where you
+        // moved it, and pinned if it was.
         public void ShowPanel(Reply reply, ReplyPanel replacing)
         {
             if (bubble != null) bubble.FadeAway();
-            if (panel != null && panel != replacing) panel.FadeAway();
+            if (replacing == null || !replacing.Pinned)
+            {
+                foreach (ReplyPanel open in panels.ToArray())
+                {
+                    if (open != replacing && !open.Pinned) open.FadeAway();
+                }
+            }
             if (box.IsShowing) box.HideAndRestore();
+            ReplyPanel already = replacing == null ? ReplyPanel.PinnedFor(reply) : null;
+            if (already != null)
+            {
+                already.ComeForward();
+                return;
+            }
             var shown = new ReplyPanel(reply, this);
             if (replacing != null) shown.TakePlaceOf(replacing);
-            panel = shown;
-            shown.Closed += delegate
-            {
-                if (panel == shown) panel = null;
-            };
+            panels.Add(shown);
+            shown.Closed += delegate { panels.Remove(shown); };
             shown.Open();
             // Only once the new one has the keyboard, so it doesn't go back
             // to what you were reading in between.

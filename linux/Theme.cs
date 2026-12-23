@@ -217,6 +217,7 @@ namespace ClaudeQuickSend
         public const string Flag = "M3.5,14.5 L3.5,1.8 M3.5,2.5 L12.8,2.5 L10.6,5.8 L12.8,9.1 L3.5,9.1";
         public const string Read = "M8,4.3 C6.4,3 4.3,2.6 1.8,2.9 L1.8,12.5 C4.3,12.2 6.4,12.6 8,13.9 C9.6,12.6 11.7,12.2 14.2,12.5 L14.2,2.9 C11.7,2.6 9.6,3 8,4.3 Z M8,4.3 L8,13.9";
         public const string History = "M2.6,4.9 A5.7,5.7 0 1 1 2.3,8.6 M2.4,2.2 L2.6,4.9 L5.3,4.7 M8,4.9 L8,8.2 L10.4,9.6";
+        public const string Pin = "M5.2,2 L10.8,2 M6.2,2 L6.2,6.4 L4,9.4 L12,9.4 L9.8,6.4 L9.8,2 M8,9.4 L8,14.2";
         public const string ChevronLeft = "M10,3.5 L5.5,8 L10,12.5";
         public const string ChevronRight = "M6,3.5 L10.5,8 L6,12.5";
         public const string Shield = "M8,1.5 L13.5,3.5 L13.5,7.5 C13.5,11.1 11.3,13.4 8,14.6 C4.7,13.4 2.5,11.1 2.5,7.5 L2.5,3.5 Z M5.6,8 L7.3,9.7 L10.5,6.2";

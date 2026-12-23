@@ -197,6 +197,16 @@ namespace ClaudeQuickSend
             y = work.Y + gap + (int)Math.Round(state.PlaceY * freeY);
         }
 
+        // Moves a spot on Monitor clear of what's already there.
+        protected void KeepClear(ref int x, ref int y, List<Area> taken)
+        {
+            double s = Monitor.Scaling;
+            PixelRect work = Monitor.WorkingArea;
+            int edge = Px(EdgeGap, s);
+            Placement.KeepClear(ref x, ref y, Px(GlassW, s), Px(GlassH, s), Px(12, s), taken,
+                new Area(work.X + edge, work.Y + edge, work.Right - edge, work.Bottom - edge));
+        }
+
         protected void MoveGlass(int x, int y)
         {
             if (Monitor == null) return;
@@ -296,6 +306,9 @@ namespace ClaudeQuickSend
                 x = Math.Max(work.X, Math.Min(x, work.Right - gw));
                 y = Math.Max(work.Y, Math.Min(y, work.Bottom - gh));
             }
+            List<Area> taken = ReplyPanel.PinnedAreas();
+            if (taken.Count > 0 && boxShown) taken.Add(new Area(box.X, box.Y, box.Right, box.Bottom));
+            KeepClear(ref x, ref y, taken);
             MoveGlass(x, y);
         }
 
@@ -465,7 +478,7 @@ namespace ClaudeQuickSend
         private const int MaxCards = 40;
 
         private readonly Reply reply;
-        private readonly Reply older, newer;   // the messages either side of it in History
+        private Reply older, newer;            // the messages either side of it in History
         private readonly List<string> tabNames = new List<string>();
         private readonly List<Control> tabViews = new List<Control>();
         private int editsTab = -1;
@@ -474,14 +487,17 @@ namespace ClaudeQuickSend
         private ScrollViewer scroller;
         private IntPtr previousWindow;
         private bool keepPreviousWindow;
+        private bool pinned;                   // stays open when another reply opens
+        private GlassButton pinButton, closeButton;
+        private Icon pinIcon;
+        private Border navHolder;
 
         public ReplyPanel(Reply reply, IReplyHost host) : base(false, host)
         {
             this.reply = reply;
             Title = "Claude's reply";
             Monitor = WorkingScreen();
-            older = History.Step(reply, -1);
-            newer = History.Step(reply, +1);
+            FindNeighbours();
 
             DefineTabs();
 
@@ -529,6 +545,14 @@ namespace ClaudeQuickSend
 
             if (tabViews.Count > 0) ShowTab(0);
             AddHandler(KeyDownEvent, OnKey, RoutingStrategies.Tunnel);
+            Closed += delegate { pinnedPanels.Remove(this); };
+            // Before a click gives it the keyboard, note which window had it:
+            // a pinned panel is there while you move between others.
+            PointerEntered += delegate
+            {
+                IntPtr foreign = Desk.ForeignActiveWindow();
+                if (!IsActive && foreign != IntPtr.Zero) previousWindow = foreign;
+            };
         }
 
         public Reply Reply
@@ -538,8 +562,13 @@ namespace ClaudeQuickSend
 
         public void Open()
         {
-            if (!keepPreviousWindow) previousWindow = Desk.ForeignActiveWindow();
+            if (!keepPreviousWindow) previousWindow = WindowBehind();
             Appear();
+            TakeKeyboard();
+        }
+
+        private void TakeKeyboard()
+        {
             Activate();
             Desk.Raise(this);
             Focus();
@@ -549,8 +578,109 @@ namespace ClaudeQuickSend
         public override void FadeAway()
         {
             if (IsClosing) return;
-            if (IsActive) Desk.Restore(previousWindow);
+            GiveBackKeyboard();
             base.FadeAway();
+        }
+
+        private void GiveBackKeyboard()
+        {
+            if (IsActive) Desk.Restore(previousWindow);
+        }
+
+        // The window to give the keyboard back to: the one you're in, or if
+        // that's a pinned panel, the one you were in before it.
+        private static IntPtr WindowBehind()
+        {
+            ReplyPanel panel = pinnedPanels.Find(delegate(ReplyPanel p) { return p.IsActive; });
+            return panel != null ? panel.previousWindow : Desk.ForeignActiveWindow();
+        }
+
+        // ---- pinning -------------------------------------------------------
+
+        // Every pinned panel, whichever box it came from: other windows open
+        // clear of them.
+        private static readonly List<ReplyPanel> pinnedPanels = new List<ReplyPanel>();
+
+        public bool Pinned
+        {
+            get { return pinned; }
+        }
+
+        private void SetPinned(bool on)
+        {
+            if (on == pinned) return;
+            pinned = on;
+            pinnedPanels.Remove(this);
+            if (on)
+            {
+                pinnedPanels.Add(this);
+                UserPlaced = true; // it stays where it is from now on
+            }
+            ShowPinState();
+        }
+
+        private void ShowPinState()
+        {
+            pinIcon.Brush = pinned ? Look.Accent : Look.Fg2;
+            pinButton.ToolTipText = pinned
+                ? "Unpin (Ctrl+P): close when another reply opens"
+                : "Pin (Ctrl+P): stay open when another reply opens";
+            closeButton.ToolTipText = pinned ? "Close" : "Close (Esc)";
+        }
+
+        // Finished with the panel for now: closes it, or if it's pinned, just
+        // gives the keyboard back.
+        private void LetGo()
+        {
+            if (pinned) GiveBackKeyboard();
+            else FadeAway();
+        }
+
+        // The pinned panel already showing this reply, if there is one.
+        public static ReplyPanel PinnedFor(Reply reply)
+        {
+            return pinnedPanels.Find(delegate(ReplyPanel p)
+            {
+                return !p.IsClosing && (p.reply == reply ||
+                    (reply.LogPath != null && string.Equals(p.reply.LogPath, reply.LogPath, StringComparison.OrdinalIgnoreCase)));
+            });
+        }
+
+        public void ComeForward()
+        {
+            previousWindow = WindowBehind();
+            TakeKeyboard();
+        }
+
+        // Where the pinned panels are on screen, in pixels.
+        public static List<Area> PinnedAreas()
+        {
+            var areas = new List<Area>();
+            foreach (ReplyPanel p in pinnedPanels)
+            {
+                if (p.IsClosing || !p.IsVisible) continue;
+                double s = p.Monitor != null ? p.Monitor.Scaling : 1;
+                int left = p.Position.X + Px(PadSide, s), top = p.Position.Y + Px(PadTop, s);
+                areas.Add(new Area(left, top, left + Px(p.GlassW, s), top + Px(p.GlassH, s)));
+            }
+            return areas;
+        }
+
+        // A pinned panel is still there when newer messages arrive, so its
+        // "3 of 12" and the arrows either side of it need bringing up to date.
+        public static void RefreshPinned()
+        {
+            foreach (ReplyPanel p in pinnedPanels)
+            {
+                p.FindNeighbours();
+                p.navHolder.Child = p.BuildNav();
+            }
+        }
+
+        private void FindNeighbours()
+        {
+            older = History.Step(reply, -1);
+            newer = History.Step(reply, +1);
         }
 
         protected override void Place()
@@ -558,6 +688,7 @@ namespace ClaudeQuickSend
             if (UserPlaced || Monitor == null) return;
             int x, y;
             AnchorOnMonitor(Host.State, out x, out y);
+            KeepClear(ref x, ref y, PinnedAreas());
             MoveGlass(x, y);
         }
 
@@ -572,8 +703,22 @@ namespace ClaudeQuickSend
             if (other.UserPlaced)
             {
                 UserPlaced = true;
-                Position = other.Position;
+                PixelPoint spot = other.Position;
+                if (Monitor != null)
+                {
+                    // The one it replaces may have been shorter.
+                    double s = Monitor.Scaling;
+                    PixelRect work = Monitor.WorkingArea;
+                    int top = spot.Y + Px(PadTop, s);
+                    if (top + Px(other.GlassH, s) <= work.Bottom)
+                    {
+                        top = Math.Max(work.Y, Math.Min(top, work.Bottom - Px(GlassH, s)));
+                        spot = new PixelPoint(spot.X, top - Px(PadTop, s));
+                    }
+                }
+                Position = spot;
             }
+            if (other.pinned) SetPinned(true);
         }
 
         // The next older (-1) or newer (+1) message from this folder.
@@ -659,32 +804,45 @@ namespace ClaudeQuickSend
             g.Children.Add(text);
 
             var close = new GlassButton(Look.Glyph(Icons.Close, 11, Look.Fg2), 30, 30, ButtonLook.Plain);
-            close.ToolTipText = "Close (Esc)";
-            close.VerticalAlignment = VerticalAlignment.Top;
-            close.Margin = new Thickness(8, -4, 0, 0);
             close.Click += FadeAway;
-            Grid.SetColumn(close, 3);
-            g.Children.Add(close);
+            closeButton = close;
+            pinIcon = Look.Glyph(Icons.Pin, 14, Look.Fg2);
+            pinButton = new GlassButton(pinIcon, 30, 30, ButtonLook.Plain);
+            pinButton.Click += delegate { SetPinned(!pinned); };
+            ShowPinState();
+            var corner = new StackPanel();
+            corner.Orientation = Orientation.Horizontal;
+            corner.VerticalAlignment = VerticalAlignment.Top;
+            corner.Margin = new Thickness(8, -4, 0, 0);
+            corner.Children.Add(pinButton);
+            corner.Children.Add(close);
+            Grid.SetColumn(corner, 3);
+            g.Children.Add(corner);
 
-            // Older and newer messages from this folder, either side of where
-            // this one is: "3 of 12".
-            if (older != null || newer != null)
-            {
-                var nav = new StackPanel();
-                nav.Orientation = Orientation.Horizontal;
-                nav.VerticalAlignment = VerticalAlignment.Top;
-                nav.Margin = new Thickness(8, -4, 0, 0);
-                nav.Children.Add(NavButton(Icons.ChevronLeft, "Older message (\u2190)", older != null, -1));
-                TextBlock where = Views.Text(History.Position(reply), 11.5, FontWeight.Normal, Look.Fg3);
-                where.TextWrapping = TextWrapping.NoWrap;
-                where.VerticalAlignment = VerticalAlignment.Center;
-                where.Margin = new Thickness(2, 0, 2, 1);
-                nav.Children.Add(where);
-                nav.Children.Add(NavButton(Icons.ChevronRight, "Newer message (\u2192)", newer != null, +1));
-                Grid.SetColumn(nav, 2);
-                g.Children.Add(nav);
-            }
+            navHolder = new Border();
+            navHolder.Child = BuildNav();
+            Grid.SetColumn(navHolder, 2);
+            g.Children.Add(navHolder);
             return g;
+        }
+
+        // Older and newer messages from this folder, either side of where
+        // this one is: "3 of 12". Null if it's the only one.
+        private Control BuildNav()
+        {
+            if (older == null && newer == null) return null;
+            var nav = new StackPanel();
+            nav.Orientation = Orientation.Horizontal;
+            nav.VerticalAlignment = VerticalAlignment.Top;
+            nav.Margin = new Thickness(8, -4, 0, 0);
+            nav.Children.Add(NavButton(Icons.ChevronLeft, "Older message (\u2190)", older != null, -1));
+            TextBlock where = Views.Text(History.Position(reply), 11.5, FontWeight.Normal, Look.Fg3);
+            where.TextWrapping = TextWrapping.NoWrap;
+            where.VerticalAlignment = VerticalAlignment.Center;
+            where.Margin = new Thickness(2, 0, 2, 1);
+            nav.Children.Add(where);
+            nav.Children.Add(NavButton(Icons.ChevronRight, "Newer message (\u2192)", newer != null, +1));
+            return nav;
         }
 
         private GlassButton NavButton(string icon, string tip, bool enabled, int direction)
@@ -814,21 +972,7 @@ namespace ClaudeQuickSend
             {
                 var list = new StackPanel();
                 list.Margin = new Thickness(-RowReach, 0, 0, 8);
-                foreach (string suggestion in reply.Suggestions)
-                {
-                    string instruction = suggestion;
-                    DateTime sentAt;
-                    if (History.WasSent(reply, instruction, out sentAt))
-                    {
-                        list.Children.Add(Views.SentRow(instruction, sentAt, Views.AllLines));
-                        continue;
-                    }
-                    list.Children.Add(Views.ActionRow(Icons.Forward, instruction, Views.AllLines, "Send this to Claude", delegate
-                    {
-                        Host.SendFollowUp(reply, instruction);
-                        FadeAway();
-                    }));
-                }
+                foreach (string suggestion in reply.Suggestions) AddSendRow(list, suggestion);
                 stack.Children.Add(list);
             }
 
@@ -859,12 +1003,12 @@ namespace ClaudeQuickSend
                 bar.Children.Add(Views.Button(Icons.Edit, "Send again\u2026", false,
                     "Put this instruction back in the box, to change it and send it again", delegate
                     {
-                        FadeAway();
+                        LetGo();
                         Host.EditInBox(reply);
                     }));
             }
             bar.Children.Add(Views.Button(Icons.Send, "New message", true,
-                "Close this and write your next instruction (Ctrl+N)", NewMessage));
+                "Write your next instruction (Ctrl+N)", NewMessage));
             stack.Children.Add(bar);
             return stack;
         }
@@ -898,11 +1042,13 @@ namespace ClaudeQuickSend
             if (rules.Count == 0) return;
 
             string names = Permissions.Describe(rules);
-            Border retry = Views.ActionRow(Icons.Forward, "Try again now that " + names + (rules.Count == 1 ? " is" : " are") + " allowed",
+            Border retry = null;
+            retry = Views.ActionRow(Icons.Forward, "Try again now that " + names + (rules.Count == 1 ? " is" : " are") + " allowed",
                 1, "Send this to Claude", delegate
                 {
                     Host.SendFollowUp(reply, "I've now allowed " + string.Join(", ", rules.ToArray()) + ". Please try again.");
-                    FadeAway();
+                    retry.IsVisible = false;
+                    LetGo();
                 });
             retry.Margin = new Thickness(-RowReach, -4, 0, 8);
             retry.IsVisible = false;
@@ -929,10 +1075,38 @@ namespace ClaudeQuickSend
             stack.Children.Add(retry);
         }
 
-        // Closes the panel and opens the box, in this reply's folder.
+        // An option or next step to click, or, once it's been sent, a note of
+        // when. A pinned panel is still there afterwards, so its row changes
+        // from one to the other.
+        private void AddSendRow(StackPanel list, string instruction)
+        {
+            DateTime sentAt;
+            if (History.WasSent(reply, instruction, out sentAt))
+            {
+                list.Children.Add(Views.SentRow(instruction, sentAt, Views.AllLines));
+                return;
+            }
+            Border row = null;
+            row = Views.ActionRow(Icons.Forward, instruction, Views.AllLines, "Send this to Claude", delegate
+            {
+                Host.SendFollowUp(reply, instruction);
+                DateTime when;
+                int at = list.Children.IndexOf(row);
+                if (pinned && at >= 0 && History.WasSent(reply, instruction, out when))
+                {
+                    list.Children.RemoveAt(at);
+                    list.Children.Insert(at, Views.SentRow(instruction, when, Views.AllLines));
+                }
+                LetGo();
+            });
+            list.Children.Add(row);
+        }
+
+        // Opens the box in this reply's folder, closing the panel unless it's
+        // pinned.
         private void NewMessage()
         {
-            FadeAway();
+            LetGo();
             Host.AnswerInBox(reply);
         }
 
@@ -954,7 +1128,7 @@ namespace ClaudeQuickSend
             bool ctrl = (e.KeyModifiers & KeyModifiers.Control) != 0;
             switch (e.Key)
             {
-                case Key.Escape: FadeAway(); break;
+                case Key.Escape: LetGo(); break;
                 case Key.Left: Step(-1); break;
                 case Key.Right: Step(+1); break;
                 case Key.C:
@@ -964,6 +1138,10 @@ namespace ClaudeQuickSend
                 case Key.N:
                     if (!ctrl) return;
                     NewMessage();
+                    break;
+                case Key.P:
+                    if (!ctrl) return;
+                    SetPinned(!pinned);
                     break;
                 case Key.Tab:
                     if (tabs == null) return;
@@ -1094,24 +1272,10 @@ namespace ClaudeQuickSend
         {
             var list = new StackPanel();
             list.Margin = new Thickness(-RowReach, 8, 0, 0);
-            foreach (string option in reply.Options)
-            {
-                string instruction = option;
-                DateTime sentAt;
-                if (History.WasSent(reply, instruction, out sentAt))
-                {
-                    list.Children.Add(Views.SentRow(instruction, sentAt, Views.AllLines));
-                    continue;
-                }
-                list.Children.Add(Views.ActionRow(Icons.Forward, instruction, Views.AllLines, "Send this to Claude", delegate
-                {
-                    Host.SendFollowUp(reply, instruction);
-                    FadeAway();
-                }));
-            }
+            foreach (string option in reply.Options) AddSendRow(list, option);
             list.Children.Add(Views.ActionRow(Icons.Reply, "Something else…", 1, "Write your own answer in the box", delegate
             {
-                FadeAway();
+                LetGo();
                 Host.AnswerInBox(reply);
             }));
             stack.Children.Add(list);

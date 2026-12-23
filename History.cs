@@ -208,7 +208,8 @@ namespace ClaudeQuickSend
         // what it answers, though the session has moved on since.
         public static string WithContext(Reply earlier, string choice)
         {
-            bool question = earlier.Format == ReplyFormat.Question && earlier.Options.Contains(choice);
+            bool question = earlier.Format == ReplyFormat.Question &&
+                            Picks.Split(choice).TrueForAll(delegate(string c) { return earlier.Options.Contains(c); });
             var sb = new StringBuilder();
             sb.Append(choice.Trim());
             sb.Append("\n\n(");
@@ -379,9 +380,11 @@ namespace ClaudeQuickSend
                 s = new Dictionary<string, DateTime>(StringComparer.Ordinal);
                 sent[log] = s;
             }
-            string key = instruction.Trim();
-            DateTime before;
-            if (!s.TryGetValue(key, out before) || when < before) s[key] = when;
+            foreach (string key in Picks.Split(instruction))
+            {
+                DateTime before;
+                if (!s.TryGetValue(key, out before) || when < before) s[key] = when;
+            }
         }
 
         private static int IndexOf(List<string> logs, string path)
@@ -485,8 +488,9 @@ namespace ClaudeQuickSend
                     {
                         if (inYou)
                         {
-                            // An option or next step is one line; anything after
-                            // a blank line is what was added to it.
+                            // An option or next step is one line, or several
+                            // options a line each; anything after a blank line
+                            // is what was added to it.
                             if (line.Length == 0 || line == ClaudeHeading) break;
                             if (you.Length > 0) you.Append('\n');
                             you.Append(line);
@@ -561,6 +565,7 @@ namespace ClaudeQuickSend
             }
             Prop(sb, "findings", "[" + string.Join(",", findings.ToArray()) + "]");
             Prop(sb, "options", Strings(r.Options));
+            if (r.PickMany) Prop(sb, "pickMany", "true");
             Prop(sb, "suggestions", Strings(r.Suggestions));
 
             var denied = new List<string>();
@@ -681,6 +686,7 @@ namespace ClaudeQuickSend
                 r.Findings.Add(finding);
             }
             r.Options.AddRange(StringList(d, "options"));
+            r.PickMany = Json.Bool(d, "pickMany", false);
             r.Suggestions.AddRange(StringList(d, "suggestions"));
             foreach (Dictionary<string, object> x in Objects(d, "denied"))
             {
@@ -895,6 +901,10 @@ namespace ClaudeQuickSend
                     case "": ReadDetails(part.Value, r); break;
                     case "Findings:": ReadFindings(part.Value, r); break;
                     case "Options:": ReadItems(part.Value, r.Options, true); break;
+                    case Picks.LogHeading:
+                        ReadItems(part.Value, r.Options, true);
+                        r.PickMany = true;
+                        break;
                     case "Suggested next:": ReadItems(part.Value, r.Suggestions, false); break;
                     case "Claude wasn't allowed to:": ReadDenied(part.Value, r); break;
                     default: ReadEdits(part.Value, r); break;
@@ -906,7 +916,7 @@ namespace ClaudeQuickSend
         private static string HeadingOf(string line)
         {
             string l = line.TrimEnd();
-            if (l == "Findings:" || l == "Options:" || l == "Suggested next:" || l == "Claude wasn't allowed to:") return l;
+            if (l == "Findings:" || l == "Options:" || l == Picks.LogHeading || l == "Suggested next:" || l == "Claude wasn't allowed to:") return l;
             if (l.StartsWith("Edits (", StringComparison.Ordinal) && l.EndsWith("):", StringComparison.Ordinal)) return "Edits";
             return null;
         }

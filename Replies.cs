@@ -70,6 +70,8 @@ findings
 question
   You need the user to decide before you go on, because the instruction is ambiguous or a wrong guess would be costly to undo. Make no edits yet. Ask in <details>, then give 2 to 4 options, each a complete instruction they can send back with one click:
   <option>Tighten the paragraph that starts ""In this work""</option>
+  When the options don't rule each other out and the user may well want several, add select=""many"" to the response tag: <response format=""question"" status=""done"" select=""many"">. The user then ticks any number of them and sends them together. Give 2 to 6 options, each one separate piece of work that makes sense alone or with any of the others, and don't add an ""all of these"" option. Leave select out when only one can be right.
+  Suits one choice: ""tighten the paragraph"" when there are two it could be. Suits several: ""improve the introduction"" when there are four separate things you could do.
 
 For every format:
 - Keep the headline plain text, with no Markdown or LaTeX.
@@ -183,6 +185,8 @@ For every format:
         public readonly List<ChangeGroup> Changelog = new List<ChangeGroup>();
         public readonly List<Finding> Findings = new List<Finding>();
         public readonly List<string> Options = new List<string>();
+        public bool PickMany;             // a question where several options can be sent together
+        public readonly HashSet<string> Picked = new HashSet<string>(StringComparer.Ordinal); // ... those ticked but not sent yet
         public readonly List<string> Suggestions = new List<string>();
 
         public readonly List<FileEdit> Edits = new List<FileEdit>();
@@ -647,9 +651,10 @@ For every format:
 
             reply.Structured = true;
             Dictionary<string, string> a = Attributes(attrs);
-            string format, status;
+            string format, status, select;
             a.TryGetValue("format", out format);
             a.TryGetValue("status", out status);
+            a.TryGetValue("select", out select);
             reply.Status = ParseStatus(status);
 
             reply.Headline = OneLine(Tag(inner, "headline"));
@@ -670,6 +675,7 @@ For every format:
                 string option = OneLine(Clean(m.Groups[2].Value));
                 if (option.Length > 0) reply.Options.Add(option);
             }
+            reply.PickMany = reply.Options.Count > 1 && Picks.IsMany(select);
             foreach (Match m in Tags(inner, "suggest"))
             {
                 string s = OneLine(Clean(m.Groups[2].Value));
@@ -1636,6 +1642,69 @@ For every format:
     }
 
     // -----------------------------------------------------------------------
+    // Questions where you can tick several options. They're sent as one
+    // instruction: a line saying so, then each option on a line of its own.
+    // There's no blank line in it, as in the log that ends what you sent.
+    // -----------------------------------------------------------------------
+    internal static class Picks
+    {
+        public const string LogHeading = "Options (pick any):";
+        private const string Intro = "Do these:";
+        private const string Mark = "\n- ";
+
+        public static bool IsMany(string select)
+        {
+            switch ((select ?? "").Trim().ToLowerInvariant())
+            {
+                case "many":
+                case "multiple":
+                case "multi":
+                case "any": return true;
+                default: return false;
+            }
+        }
+
+        // The instruction that sends these options. One on its own is sent as
+        // it is, like an option you click.
+        public static string Join(List<string> options)
+        {
+            if (options.Count == 1) return options[0];
+            return Intro + Mark + string.Join(Mark, options.ToArray());
+        }
+
+        // The options an instruction sent: several if Join made it, otherwise
+        // just the instruction.
+        public static List<string> Split(string instruction)
+        {
+            var list = new List<string>();
+            string text = (instruction ?? "").Replace("\r\n", "\n").Trim();
+            if (!text.StartsWith(Intro + Mark, StringComparison.Ordinal))
+            {
+                list.Add(text);
+                return list;
+            }
+            foreach (string part in text.Substring(Intro.Length + Mark.Length).Split(new[] { Mark }, StringSplitOptions.None))
+            {
+                list.Add(part.Trim());
+            }
+            return list;
+        }
+
+        // The options ticked and not sent yet, in the order Claude gave them.
+        public static List<string> Ready(Reply reply)
+        {
+            var list = new List<string>();
+            foreach (string option in reply.Options)
+            {
+                DateTime when;
+                if (reply.Picked.Contains(option) && !list.Contains(option) &&
+                    !History.WasSent(reply, option, out when)) list.Add(option);
+            }
+            return list;
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // A reply as plain text, for the log and the Copy button
     // -----------------------------------------------------------------------
     internal static class ReplyText
@@ -1669,7 +1738,7 @@ For every format:
             if (r.Options.Count > 0)
             {
                 sb.AppendLine();
-                sb.AppendLine("Options:");
+                sb.AppendLine(r.PickMany ? Picks.LogHeading : "Options:");
                 for (int i = 0; i < r.Options.Count; i++) sb.AppendLine("  " + (i + 1) + ". " + r.Options[i]);
             }
             if (r.Suggestions.Count > 0)

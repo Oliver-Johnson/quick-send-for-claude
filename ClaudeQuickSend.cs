@@ -837,7 +837,7 @@ namespace ClaudeQuickSend
         private string lastLog;
         private Reply lastReply;
         private ReplyBubble bubble;
-        private ReplyPanel panel;
+        private readonly List<ReplyPanel> panels = new List<ReplyPanel>(); // the open one, and any pinned
         private bool closed;
 
         public SendBox(TrayApp app, AppState state, int slot)
@@ -888,7 +888,7 @@ namespace ClaudeQuickSend
             closed = true;
             queue.CompleteAdding();
             if (bubble != null) bubble.Close();
-            if (panel != null) panel.Close();
+            foreach (ReplyPanel open in panels.ToArray()) open.Close();
             box.Shutdown();
         }
 
@@ -1002,6 +1002,7 @@ namespace ClaudeQuickSend
             lastReply = reply;
             ReplyLog.AppendData(reply); // History reads it back from the log
             History.Done(job);
+            ReplyPanel.RefreshPinned();
             if (job.ExitCode != 0 || Settings.NotifyWhenDone) ShowBubble(reply);
             UpdateStatus();
         }
@@ -1106,20 +1107,30 @@ namespace ClaudeQuickSend
             ShowPanel(reply, null);
         }
 
-        // Shows a reply in the panel. Stepping from one panel to the next
-        // keeps it where you moved it.
+        // Shows a reply in the panel, in place of the one that was open unless
+        // that's pinned. Stepping from one panel to the next keeps it where you
+        // moved it, and pinned if it was.
         public void ShowPanel(Reply reply, ReplyPanel replacing)
         {
             if (bubble != null) bubble.FadeAway();
-            if (panel != null && panel != replacing) panel.FadeAway();
+            if (replacing == null || !replacing.Pinned)
+            {
+                foreach (ReplyPanel open in panels.ToArray())
+                {
+                    if (open != replacing && !open.Pinned) open.FadeAway();
+                }
+            }
             if (box.IsVisible) box.HideAndRestore();
+            ReplyPanel already = replacing == null ? ReplyPanel.PinnedFor(reply) : null;
+            if (already != null)
+            {
+                already.ComeForward();
+                return;
+            }
             var shown = new ReplyPanel(reply, this);
             if (replacing != null) shown.TakePlaceOf(replacing);
-            panel = shown;
-            shown.Closed += delegate
-            {
-                if (panel == shown) panel = null;
-            };
+            panels.Add(shown);
+            shown.Closed += delegate { panels.Remove(shown); };
             shown.Open();
             // Only once the new one has the keyboard, so it doesn't go back
             // to what you were reading in between.
@@ -1769,6 +1780,8 @@ namespace ClaudeQuickSend
         private readonly AppState state;
         private IntPtr hwnd;
         private IntPtr previousWindow;
+        private bool movedAside;           // opened clear of a pinned reply, at asideX, asideY
+        private int asideX, asideY;
         private IntPtr placedMonitor;
         private bool dragging, hiding, shuttingDown;
         private int visibilityToken;
@@ -2152,7 +2165,7 @@ namespace ClaudeQuickSend
             if (foreground != hwnd && foreground != IntPtr.Zero)
             {
                 QuickSendWindow other = open.Find(delegate(QuickSendWindow w) { return w.hwnd == foreground; });
-                previousWindow = other != null ? other.previousWindow : foreground;
+                previousWindow = other != null ? other.previousWindow : ReplyPanel.Behind(foreground);
             }
 
             // Open on the display you're working on: the one with the window you
@@ -2310,19 +2323,25 @@ namespace ClaudeQuickSend
             int freeX = Math.Max(0, work.Width - Px(BoxW, s) - 2 * gap);
             int freeY = Math.Max(0, work.Height - Px(BoxH, s) - 2 * gap);
             // Boxes that sit side by side on a big display can overlap on a
-            // smaller one, so keep clear of those already there.
-            var taken = new List<Point>();
+            // smaller one, so keep clear of those already there, and of pinned
+            // replies.
+            List<Area> taken = ReplyPanel.PinnedAreas();
+            bool pinned = taken.Count > 0;
             foreach (QuickSendWindow w in open)
             {
                 Native.RECT r;
                 if (w == this || w.placedMonitor != monitor || !w.TryGetGlassRect(out r)) continue;
-                taken.Add(new Point(r.Left - work.Left - gap, r.Top - work.Top - gap));
+                taken.Add(new Area(r.Left, r.Top, r.Right, r.Bottom));
             }
-            Point spot = ClearSpot(new Point(Math.Round(state.PlaceX * freeX), Math.Round(state.PlaceY * freeY)),
-                taken, Px(BoxW + BoxGap, s), Px(BoxH + BoxGap, s), freeX, freeY);
-            int boxX = work.Left + gap + (int)spot.X;
-            int boxY = work.Top + gap + (int)spot.Y;
-            Native.SetWindowPos(hwnd, IntPtr.Zero, boxX - Px(PadSide, s), boxY - Px(PadTop, s),
+            int wantedX = work.Left + gap + (int)Math.Round(state.PlaceX * freeX);
+            int wantedY = work.Top + gap + (int)Math.Round(state.PlaceY * freeY);
+            int boxX = wantedX, boxY = wantedY;
+            Placement.KeepClear(ref boxX, ref boxY, Px(BoxW, s), Px(BoxH, s), Px(BoxGap, s), taken,
+                new Area(work.Left + gap, work.Top + gap, work.Right - gap, work.Bottom - gap));
+            movedAside = pinned && (boxX != wantedX || boxY != wantedY);
+            asideX = boxX - Px(PadSide, s);
+            asideY = boxY - Px(PadTop, s);
+            Native.SetWindowPos(hwnd, IntPtr.Zero, asideX, asideY,
                 Px(WinW, s), Px(WinH, s), Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
             placedMonitor = monitor;
         }
@@ -2367,41 +2386,6 @@ namespace ClaudeQuickSend
             state.PlaceY = AppState.Clamp01(y / freeY);
         }
 
-        // The nearest spot to the wanted one where a box doesn't overlap those
-        // at the taken spots, or the wanted one if the display is too full.
-        // w and h are a box's size with the gap beside it.
-        internal static Point ClearSpot(Point wanted, List<Point> taken, double w, double h, double freeX, double freeY)
-        {
-            var xs = new List<double> { wanted.X };
-            var ys = new List<double> { wanted.Y };
-            foreach (Point t in taken)
-            {
-                xs.Add(t.X - w);
-                xs.Add(t.X + w);
-                ys.Add(t.Y - h);
-                ys.Add(t.Y + h);
-            }
-            Point best = wanted;
-            double bestMove = double.MaxValue;
-            foreach (double x in xs)
-            {
-                foreach (double y in ys)
-                {
-                    if (x != wanted.X && (x < 0 || x > freeX)) continue;
-                    if (y != wanted.Y && (y < 0 || y > freeY)) continue;
-                    double move = Math.Abs(x - wanted.X) + Math.Abs(y - wanted.Y);
-                    // A pixel or two of leeway, as places are kept rounded.
-                    if (move >= bestMove || taken.Exists(delegate(Point t)
-                    {
-                        return Math.Abs(t.X - x) < w - 2 && Math.Abs(t.Y - y) < h - 2;
-                    })) continue;
-                    best = new Point(x, y);
-                    bestMove = move;
-                }
-            }
-            return best;
-        }
-
         // Remembers where the box is on its display, as fractions, so it goes
         // to the same spot on whichever display it opens on next.
         private void RememberPlace()
@@ -2409,6 +2393,8 @@ namespace ClaudeQuickSend
             if (hwnd == IntPtr.Zero || !IsVisible) return;
             Native.RECT win;
             if (!Native.GetWindowRect(hwnd, out win)) return;
+            // Out of a pinned reply's way for now, not where you put it.
+            if (movedAside && Math.Abs(win.Left - asideX) <= 2 && Math.Abs(win.Top - asideY) <= 2) return;
             IntPtr monitor = Native.MonitorOfWindow(hwnd);
             double s = Native.MonitorScale(monitor);
             Native.RECT work = Native.MonitorInfo(monitor).rcWork;

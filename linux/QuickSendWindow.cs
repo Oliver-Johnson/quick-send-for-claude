@@ -47,6 +47,8 @@ namespace ClaudeQuickSend
         private readonly AppState state;
         private readonly GlassSheet sheet;
         private IntPtr previousWindow;
+        private bool movedAside;           // opened clear of a pinned reply, at asideSpot
+        private PixelPoint asideSpot;
         private string previousHyprlandWindow; // on Hyprland, where X11 can't see Wayland apps
         private Screen placedScreen;
         private bool dragging, hiding, shuttingDown;
@@ -514,9 +516,14 @@ namespace ClaudeQuickSend
             int gap = Px(EdgeGap, s);
             int freeX = Math.Max(0, work.Width - Px(BoxW, s) - 2 * gap);
             int freeY = Math.Max(0, work.Height - Px(BoxH, s) - 2 * gap);
-            int boxX = work.X + gap + (int)Math.Round(state.PlaceX * freeX);
-            int boxY = work.Y + gap + (int)Math.Round(state.PlaceY * freeY);
-            Position = new PixelPoint(boxX - Px(PadSide, s), boxY - Px(PadTop, s));
+            int wantedX = work.X + gap + (int)Math.Round(state.PlaceX * freeX);
+            int wantedY = work.Y + gap + (int)Math.Round(state.PlaceY * freeY);
+            int boxX = wantedX, boxY = wantedY;
+            Placement.KeepClear(ref boxX, ref boxY, Px(BoxW, s), Px(BoxH, s), Px(12, s), ReplyPanel.PinnedAreas(),
+                new Area(work.X + gap, work.Y + gap, work.Right - gap, work.Bottom - gap));
+            movedAside = boxX != wantedX || boxY != wantedY;
+            asideSpot = new PixelPoint(boxX - Px(PadSide, s), boxY - Px(PadTop, s));
+            Position = asideSpot;
             placedScreen = screen;
         }
 
@@ -525,6 +532,8 @@ namespace ClaudeQuickSend
         private void RememberPlace()
         {
             if (!IsVisible || Screens == null) return;
+            // Out of a pinned reply's way for now, not where you put it.
+            if (movedAside && Math.Abs(Position.X - asideSpot.X) <= 2 && Math.Abs(Position.Y - asideSpot.Y) <= 2) return;
             double s = Scale();
             var centre = new PixelPoint(Position.X + Px(WinW / 2, s), Position.Y + Px(PadTop + BoxH / 2, s));
             Screen screen = Screens.ScreenFromPoint(centre) ?? placedScreen;

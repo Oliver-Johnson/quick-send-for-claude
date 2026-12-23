@@ -297,6 +297,69 @@ namespace ClaudeQuickSend
     }
 
     // -----------------------------------------------------------------------
+    // Finding a window a spot that's clear of the others
+    // -----------------------------------------------------------------------
+
+    // A rectangle on screen, in pixels.
+    internal struct Area
+    {
+        public readonly int Left, Top, Right, Bottom;
+
+        public Area(int left, int top, int right, int bottom)
+        {
+            Left = left;
+            Top = top;
+            Right = right;
+            Bottom = bottom;
+        }
+    }
+
+    internal static class Placement
+    {
+        // Moves a window of the given size from where it would like to go
+        // (x, y) to the nearest spot in the room that's clear of the taken
+        // areas, with a gap beside them. If there's no such spot, it goes
+        // where it covers least of them.
+        public static void KeepClear(ref int x, ref int y, int width, int height, int gap, List<Area> taken, Area room)
+        {
+            if (taken.Count == 0) return;
+            int wantedX = x, wantedY = y;
+            var xs = new List<int> { x, room.Left, room.Right - width };
+            var ys = new List<int> { y, room.Top, room.Bottom - height };
+            foreach (Area t in taken)
+            {
+                xs.Add(t.Left - gap - width);
+                xs.Add(t.Right + gap);
+                ys.Add(t.Top - gap - height);
+                ys.Add(t.Bottom + gap);
+            }
+            long leastCovered = long.MaxValue, leastMove = long.MaxValue;
+            foreach (int tryX in xs)
+            {
+                foreach (int tryY in ys)
+                {
+                    if (tryX != wantedX && (tryX < room.Left || tryX + width > room.Right)) continue;
+                    if (tryY != wantedY && (tryY < room.Top || tryY + height > room.Bottom)) continue;
+                    long covered = 0;
+                    foreach (Area t in taken)
+                    {
+                        long w = Math.Min(tryX + width + gap, t.Right) - Math.Max(tryX - gap, t.Left);
+                        long h = Math.Min(tryY + height + gap, t.Bottom) - Math.Max(tryY - gap, t.Top);
+                        // A pixel or two of leeway, as places are kept rounded.
+                        if (w > 2 && h > 2) covered += w * h;
+                    }
+                    long move = Math.Abs((long)tryX - wantedX) + Math.Abs((long)tryY - wantedY);
+                    if (covered > leastCovered || (covered == leastCovered && move >= leastMove)) continue;
+                    leastCovered = covered;
+                    leastMove = move;
+                    x = tryX;
+                    y = tryY;
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // Remembered folders and where the box sits (state.txt in Paths.DataDir)
     // -----------------------------------------------------------------------
     internal sealed class AppState

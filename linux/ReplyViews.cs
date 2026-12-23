@@ -1798,7 +1798,7 @@ namespace ClaudeQuickSend
         public static string PlainText(string markdown)
         {
             var sb = new StringBuilder();
-            foreach (string raw in (markdown ?? "").Replace("\r\n", "\n").Split('\n'))
+            foreach (string raw in MarkdownTable.Flatten(markdown).Replace("\r\n", "\n").Split('\n'))
             {
                 string line = raw.Trim();
                 if (line.StartsWith("```")) continue;
@@ -1909,7 +1909,7 @@ namespace ClaudeQuickSend
 
     // -----------------------------------------------------------------------
     // Enough Markdown for Claude's replies: paragraphs, headings, lists,
-    // quotes, code blocks, **bold**, *italic*, `code` and [links](...).
+    // quotes, tables, code blocks, **bold**, *italic*, `code` and [links](...).
     // -----------------------------------------------------------------------
     internal static class Markdown
     {
@@ -1947,6 +1947,7 @@ namespace ClaudeQuickSend
                 string line = lines[i];
                 string trimmed = line.Trim();
                 Match m;
+                MarkdownTable table;
                 string tex;
                 int end;
                 if (ReadDisplayMaths(lines, i, out tex, out end))
@@ -1996,6 +1997,12 @@ namespace ClaudeQuickSend
                     Control strip = Views.Strip(Look.AccentLight, q);
                     strip.Margin = new Thickness(0, 0, 0, 8);
                     stack.Children.Add(strip);
+                }
+                else if ((table = MarkdownTable.Read(lines, i, out end)) != null)
+                {
+                    Flush(stack, para, size);
+                    stack.Children.Add(TableBlock(table, size));
+                    i = end;
                 }
                 else
                 {
@@ -2087,6 +2094,20 @@ namespace ClaudeQuickSend
             fit.Margin = new Thickness(0, 3, 0, 12);
             fit.Child = maths;
             return fit;
+        }
+
+        private static Control TableBlock(MarkdownTable table, double size)
+        {
+            var box = new Border();
+            box.CornerRadius = new CornerRadius(10);
+            box.Background = Palette.Card;
+            box.BorderBrush = Palette.CardEdge;
+            box.BorderThickness = new Thickness(1);
+            box.Padding = new Thickness(2, 1, 2, 1);
+            box.HorizontalAlignment = HorizontalAlignment.Left;
+            box.Margin = new Thickness(0, 0, 0, 9);
+            box.Child = new TableView(table, size - 0.5);
+            return box;
         }
 
         private static double Indent(string spaces)
@@ -2250,6 +2271,116 @@ namespace ClaudeQuickSend
             }
             if (italic) r.FontStyle = FontStyle.Italic;
             return r;
+        }
+    }
+
+    // A table in a reply. Columns are as wide as their text if it all fits;
+    // otherwise the longer ones wrap. A table that can't fit even then is
+    // scaled down, as a wide formula is.
+    internal sealed class TableView : Panel
+    {
+        private const double PadX = 10, LongestWord = 150;
+
+        private readonly int columns;
+        private readonly double[] least, natural;
+        private double[] widths, heights;
+        private double scale = 1;
+
+        public TableView(MarkdownTable table, double size)
+        {
+            columns = table.Aligns.Length;
+            least = new double[columns];
+            natural = new double[columns];
+            for (int r = 0; r < table.Rows.Count; r++)
+            {
+                for (int c = 0; c < columns; c++)
+                {
+                    TextBlock t = Markdown.Inline(table.Rows[r][c], size, Look.Fg);
+                    if (r == 0) t.FontWeight = FontWeight.SemiBold;
+                    t.TextAlignment = table.Aligns[c] == ColumnAlign.Right ? TextAlignment.Right
+                                    : table.Aligns[c] == ColumnAlign.Centre ? TextAlignment.Center : TextAlignment.Left;
+                    least[c] = Math.Max(least[c], LeastWidth(t) + 2 * PadX);
+                    var cell = new Border();
+                    cell.Padding = new Thickness(PadX, 5, PadX, 6);
+                    cell.BorderBrush = r == 1 ? Look.Solid(70, 255, 255, 255) : Palette.CardEdge;
+                    cell.BorderThickness = new Thickness(0, r == 0 ? 0 : 1, 0, 0);
+                    cell.Child = t;
+                    Children.Add(cell);
+                }
+            }
+        }
+
+        // The widest thing in a cell that shouldn't be broken: a formula, or
+        // a word (unless it's very long, such as a path).
+        private static double LeastWidth(TextBlock t)
+        {
+            double widest = 0;
+            foreach (Inline part in t.Inlines)
+            {
+                var holder = part as InlineUIContainer;
+                var run = part as Run;
+                if (holder != null)
+                {
+                    holder.Child.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                    widest = Math.Max(widest, holder.Child.DesiredSize.Width);
+                }
+                else if (run != null)
+                {
+                    foreach (string word in Regex.Split(run.Text ?? "", @"\s+"))
+                    {
+                        if (word.Length == 0) continue;
+                        TextBlock w = Views.Text(word, run.FontSize, FontWeight.SemiBold, Look.Fg);
+                        w.FontFamily = run.FontFamily;
+                        w.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                        widest = Math.Max(widest, Math.Min(LongestWord, w.DesiredSize.Width));
+                    }
+                }
+            }
+            return Math.Ceiling(widest) + 1;
+        }
+
+        protected override Size MeasureOverride(Size available)
+        {
+            for (int c = 0; c < columns; c++) natural[c] = least[c];
+            for (int i = 0; i < Children.Count; i++)
+            {
+                Children[i].Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                natural[i % columns] = Math.Max(natural[i % columns], Math.Ceiling(Children[i].DesiredSize.Width) + 1);
+            }
+            widths = MarkdownTable.Fit(least, natural, available.Width);
+            heights = new double[Children.Count / columns];
+            double w = 0, h = 0;
+            for (int c = 0; c < columns; c++)
+            {
+                widths[c] = Math.Floor(widths[c]);
+                w += widths[c];
+            }
+            for (int i = 0; i < Children.Count; i++)
+            {
+                Children[i].Measure(new Size(widths[i % columns], double.PositiveInfinity));
+                heights[i / columns] = Math.Max(heights[i / columns], Math.Ceiling(Children[i].DesiredSize.Height));
+            }
+            foreach (double row in heights) h += row;
+            scale = w > available.Width ? available.Width / w : 1;
+            return new Size(w * scale, h * scale);
+        }
+
+        protected override Size ArrangeOverride(Size final)
+        {
+            RenderTransformOrigin = RelativePoint.TopLeft;
+            RenderTransform = scale < 1 ? new ScaleTransform(scale, scale) : null;
+            double y = 0;
+            for (int r = 0; r < heights.Length; r++)
+            {
+                double x = 0;
+                for (int c = 0; c < columns; c++)
+                {
+                    Children[r * columns + c].Arrange(new Rect(x, y, widths[c], heights[r]));
+                    x += widths[c];
+                }
+                y += heights[r];
+            }
+            return final;
         }
     }
 }

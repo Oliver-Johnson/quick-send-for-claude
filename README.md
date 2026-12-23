@@ -91,6 +91,8 @@ The panel (from the bubble, or **Reply** in the box) has the whole reply. Its **
 <img src="docs/screenshots/track-changes.png" width="49%" alt="The same edits in Track changes view: one text with cuts struck through and additions highlighted">
 </p>
 
+Replies can use Markdown: headings, lists, quotes, tables, code blocks, bold, italic and links. In a table, long columns wrap to fit the panel.
+
 Maths in a reply is typeset: `$...$` and `\(...\)` in the line of text, `$$...$$`, `\[...\]` and `equation` or `align` environments on lines of their own. Fractions, roots, sums and integrals with limits, matrices, cases and aligned equations all work, as do `\ce{...}` for chemistry (`\ce{2H2 + O2 -> 2H2O}`, `\ce{SO4^2-}`) and `\SI{1.13}{\angstrom}`-style units. LaTeX inside a code block is left as written, which is how Claude is asked to give you text to paste into your document. A command the app doesn't know is shown faintly as written, and **Copy** always gives the source.
 
 <p align="center">

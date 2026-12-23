@@ -40,7 +40,7 @@ Windows (WPF, built by `build.bat`):
 
 | File | What's in it |
 |---|---|
-| `ClaudeQuickSend.cs` | Settings, finding Claude Code, the tray icon, the box, the folder picker |
+| `ClaudeQuickSend.cs` | Settings, finding Claude Code, the tray icon and shortcut (`TrayApp`), each box's queue and replies (`SendBox`), the box's window, the folder picker |
 | `ReplyViews.cs` | The bubble and the panel, and the Markdown they show |
 | `MathsWpf.cs` | Drawing the maths, with Cambria Math |
 

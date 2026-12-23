@@ -852,7 +852,7 @@ For every format:
         // without Markdown, cut at a word if it's long.
         public static string FirstSentence(string text)
         {
-            foreach (string raw in (text ?? "").Replace("\r\n", "\n").Split('\n'))
+            foreach (string raw in MarkdownTable.Flatten(text).Replace("\r\n", "\n").Split('\n'))
             {
                 string line = Regex.Replace(raw, "[*_`#>]+", "").Trim();
                 if (line.StartsWith("- ")) line = line.Substring(2);
@@ -1038,6 +1038,180 @@ For every format:
                 at = next + 1;
             }
             return at;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // A Markdown table in a reply:
+    //
+    //     | Part  | Needed? |
+    //     |-------|:-------:|
+    //     | Check | Yes     |
+    //
+    // The views draw it; this reads it and shares out the width.
+    // -----------------------------------------------------------------------
+    internal enum ColumnAlign { Left, Centre, Right }
+
+    internal sealed class MarkdownTable
+    {
+        private static readonly Regex DividerRx = new Regex(@"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$");
+        // Where a | belongs to the cell: inside code or maths, or escaped.
+        private static readonly Regex KeepRx = new Regex(
+            @"`[^`]+`|\$\$.+?\$\$|\\\(.+?\\\)" +
+            @"|(?<![\\$])\$(?=[^\s$])(?:\\.|[^$\\])+?(?<=[^\s\\])\$(?!\d)|\\\|");
+        private static readonly Regex BreakRx = new Regex(@"`[^`]+`|<br\s*/?>", RegexOptions.IgnoreCase);
+
+        public ColumnAlign[] Aligns;
+        public readonly List<string[]> Rows = new List<string[]>();   // the headings first
+
+        // The table starting at line `from`, and the line it ends on. Null if
+        // the line doesn't start one.
+        public static MarkdownTable Read(string[] lines, int from, out int end)
+        {
+            end = from;
+            if (from + 1 >= lines.Length || lines[from].IndexOf('|') < 0) return null;
+            string divider = lines[from + 1].Trim();
+            if (divider.IndexOf('|') < 0 || !DividerRx.IsMatch(divider)) return null;
+            string[] marks = divider.Trim('|').Split('|');
+            string head = lines[from].Trim();
+            List<string> cells = Cells(head, marks.Length);
+            if (cells.Count != marks.Length) return null;
+
+            var table = new MarkdownTable();
+            table.Aligns = new ColumnAlign[marks.Length];
+            for (int i = 0; i < marks.Length; i++)
+            {
+                string mark = marks[i].Trim();
+                if (mark.EndsWith(":")) table.Aligns[i] = mark.StartsWith(":") ? ColumnAlign.Centre : ColumnAlign.Right;
+            }
+            table.Rows.Add(cells.ToArray());
+            end = from + 1;
+            bool barred = head.StartsWith("|");
+            for (int k = from + 2; k < lines.Length; k++)
+            {
+                string line = lines[k].Trim();
+                if (barred ? !line.StartsWith("|") : line.IndexOf('|') < 0 || Regex.IsMatch(line, "^(```|>|#)")) break;
+                cells = Cells(line, marks.Length);
+                // A short row is filled out with empty cells, a long one cut.
+                var row = new string[marks.Length];
+                for (int i = 0; i < row.Length; i++) row[i] = i < cells.Count ? cells[i] : "";
+                table.Rows.Add(row);
+                end = k;
+            }
+            return table;
+        }
+
+        // Splits a row at each | that isn't in code or maths. If that doesn't
+        // give the number expected, splits at every | that isn't escaped: a
+        // dollar sign may not have been maths after all.
+        private static List<string> Cells(string line, int expected)
+        {
+            List<string> cells = Split(line, true);
+            if (cells.Count == expected) return cells;
+            List<string> plain = Split(line, false);
+            return plain.Count == expected ? plain : cells;
+        }
+
+        private static List<string> Split(string line, bool keepSpans)
+        {
+            var cells = new List<string>();
+            var cell = new StringBuilder();
+            int at = line.StartsWith("|") ? 1 : 0;
+            while (at < line.Length)
+            {
+                if (keepSpans)
+                {
+                    Match m = KeepRx.Match(line, at);
+                    int bar = line.IndexOf('|', at);
+                    if (m.Success && (bar < 0 || m.Index < bar))
+                    {
+                        cell.Append(line, at, m.Index + m.Length - at);
+                        at = m.Index + m.Length;
+                        continue;
+                    }
+                }
+                if (line[at] == '\\' && at + 1 < line.Length && line[at + 1] == '|')
+                {
+                    cell.Append("\\|");
+                    at += 2;
+                }
+                else if (line[at] == '|')
+                {
+                    cells.Add(Clean(cell));
+                    cell.Clear();
+                    at++;
+                }
+                else
+                {
+                    cell.Append(line[at++]);
+                }
+            }
+            // Nothing is left after a closing |.
+            if (cell.ToString().Trim().Length > 0 || !line.EndsWith("|")) cells.Add(Clean(cell));
+            return cells;
+        }
+
+        private static string Clean(StringBuilder cell)
+        {
+            string text = cell.ToString().Replace("\\|", "|").Trim();
+            return BreakRx.Replace(text, m => m.Value[0] == '`' ? m.Value : "\n");
+        }
+
+        // Tables in a text turned into plain lines, for where only a line or
+        // two of it is shown.
+        public static string Flatten(string text)
+        {
+            if (text == null || text.IndexOf('|') < 0) return text ?? "";
+            string[] lines = text.Replace("\r\n", "\n").Split('\n');
+            var result = new List<string>();
+            bool code = false;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (lines[i].Trim().StartsWith("```")) code = !code;
+                int end = i;
+                MarkdownTable table = code ? null : Read(lines, i, out end);
+                if (table == null)
+                {
+                    result.Add(lines[i]);
+                    continue;
+                }
+                foreach (string[] row in table.Rows)
+                {
+                    var filled = new List<string>();
+                    foreach (string cell in row)
+                    {
+                        if (cell.Length > 0) filled.Add(cell.Replace('\n', ' '));
+                    }
+                    result.Add(string.Join(", ", filled.ToArray()) + ";");
+                }
+                i = end;
+            }
+            return string.Join("\n", result.ToArray());
+        }
+
+        // Column widths that fit the space: each starts at the least it can
+        // take, and the rest is shared equally, except that no column gets
+        // more than it can use. Wider than the space only if the least widths
+        // are.
+        public static double[] Fit(double[] least, double[] natural, double available)
+        {
+            var widths = (double[])least.Clone();
+            double spare = available;
+            foreach (double w in least) spare -= w;
+            while (spare > 0.5)
+            {
+                int wanting = 0;
+                for (int i = 0; i < widths.Length; i++) if (natural[i] - widths[i] > 0.01) wanting++;
+                if (wanting == 0) break;
+                double share = spare / wanting;
+                for (int i = 0; i < widths.Length; i++)
+                {
+                    double add = Math.Min(share, Math.Max(0, natural[i] - widths[i]));
+                    widths[i] += add;
+                    spare -= add;
+                }
+            }
+            return widths;
         }
     }
 
